@@ -1665,23 +1665,101 @@ class BrowserService {
                 console.log('[Browser] Category selection attempt %d of 3...', catAttempt);
                 // Open category dropdown if visible
                 const catDropdown = page
-                    .locator('walla-dropdown div[role="button"], walla-dropdown .walla-dropdown__inner-input, walla-dropdown')
+                    .locator('walla-dropdown .walla-dropdown__inner-input[role="button"], walla-dropdown div[role="button"], walla-dropdown .walla-dropdown__inner-input, walla-dropdown')
                     .first();
+                const clickCategoryItemViaDeepDom = async (terms) => {
+                    return await page.evaluate((preferredTerms) => {
+                        function queryAllDeep(selector, root = document) {
+                            let results = Array.from(root.querySelectorAll(selector));
+                            const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+                            while (walker.nextNode()) {
+                                const node = walker.currentNode;
+                                if (node.shadowRoot) {
+                                    results = results.concat(queryAllDeep(selector, node.shadowRoot));
+                                }
+                            }
+                            return results;
+                        }
+                        // Prefer items inside an open floating area first, then any visible dropdown-item / list-item
+                        const openAreas = queryAllDeep('walla-floating-area:not(.walla-floating-area__wrapper--hidden):not([class*="hidden"])');
+                        let candidates = [];
+                        for (const area of openAreas) {
+                            candidates.push(...queryAllDeep('walla-dropdown-item:not([aria-disabled="true"]), [role="option"]:not([aria-disabled="true"]), walla-list-item.sc-walla-dropdown-item', area));
+                        }
+                        if (candidates.length === 0) {
+                            const allItems = queryAllDeep('walla-dropdown-item:not([aria-disabled="true"]), [role="option"]:not([aria-disabled="true"]), walla-list-item.sc-walla-dropdown-item, walla-list-item[role="listitem"]');
+                            candidates = allItems.filter((el) => {
+                                const floating = el.closest('walla-floating-area');
+                                if (floating && floating.className.includes('hidden'))
+                                    return false;
+                                const rect = el.getBoundingClientRect();
+                                return rect.width > 0 || rect.height > 0 || el.offsetParent !== null;
+                            });
+                            if (candidates.length === 0) {
+                                candidates = allItems;
+                            }
+                        }
+                        if (candidates.length === 0)
+                            return false;
+                        let target;
+                        for (const term of preferredTerms) {
+                            target = candidates.find((it) => {
+                                const aria = (it.getAttribute('aria-label') || '').toLowerCase();
+                                const txt = (it.textContent || '').toLowerCase();
+                                return aria.includes(term.toLowerCase()) || txt.includes(term.toLowerCase());
+                            });
+                            if (target)
+                                break;
+                        }
+                        if (!target)
+                            target = candidates[0];
+                        target.scrollIntoView({ block: 'center' });
+                        target.click();
+                        target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                        const innerListItem = target.querySelector('walla-list-item, .sc-walla-dropdown-item');
+                        if (innerListItem) {
+                            innerListItem.click();
+                            innerListItem.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                        }
+                        const parentItem = target.closest('walla-dropdown-item');
+                        if (parentItem && parentItem !== target) {
+                            parentItem.click();
+                            parentItem.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                        }
+                        return true;
+                    }, terms).catch(() => false);
+                };
                 if (await catDropdown.isVisible({ timeout: 5000 }).catch(() => false)) {
                     console.log('[Browser] Opening category dropdown...');
                     await catDropdown.scrollIntoViewIfNeeded().catch(() => null);
-                    await catDropdown.click().catch(() => catDropdown.click({ force: true })).catch(() => null);
-                    await this.randomDelay(1000, 1800);
+                    await catDropdown.click({ force: true }).catch(() => null);
+                    await this.randomDelay(800, 1400);
+                    // Ensure dropdown actually opened (DOM click fallback if still closed)
+                    await page.evaluate(() => {
+                        const dd = document.querySelector('walla-dropdown');
+                        const area = dd?.querySelector('walla-floating-area');
+                        if (dd && (!area || area.className.includes('hidden'))) {
+                            const btn = dd.querySelector('.walla-dropdown__inner-input[role="button"], div[role="button"], .walla-dropdown__inner-input') || dd;
+                            btn.scrollIntoView({ block: 'center' });
+                            btn.click();
+                            btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                            btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+                            btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                        }
+                    }).catch(() => null);
+                    await this.randomDelay(600, 1000);
                     // Only look at VISIBLE / OPEN dropdown items (never hidden closed dropdowns)
-                    const visibleItems = page.locator('walla-floating-area:not([class*="hidden"]) walla-dropdown-item, walla-dropdown-item:visible, [role="option"]:visible');
+                    const visibleItems = page.locator('walla-floating-area:not([class*="hidden"]) walla-dropdown-item, walla-floating-area:not([class*="hidden"]) walla-list-item.sc-walla-dropdown-item, walla-dropdown-item:visible, [role="option"]:visible');
                     const itemCount = await visibleItems.count().catch(() => 0);
                     console.log('[Browser] Found %d visible items in category dropdown', itemCount);
                     let selected = false;
                     if (itemCount > 0) {
                         let targetItem = visibleItems.first();
                         for (const term of preferredCatTerms) {
+                            const escaped = term.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
                             const matched = visibleItems
-                                .filter({ hasText: new RegExp(term.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&'), 'i') })
+                                .filter({ hasText: new RegExp(escaped, 'i') })
+                                .or(page.locator(`walla-floating-area:not([class*="hidden"]) walla-dropdown-item[aria-label*="${term}" i]`))
                                 .first();
                             if (await matched.isVisible({ timeout: 400 }).catch(() => false)) {
                                 targetItem = matched;
@@ -1693,18 +1771,24 @@ class BrowserService {
                             '').trim().replace(/\s+/g, ' ');
                         console.log('[Browser] Selecting category: "%s"', firstText);
                         await targetItem.scrollIntoViewIfNeeded().catch(() => null);
-                        await targetItem.click().catch(() => targetItem.click({ force: true })).catch(() => null);
+                        await targetItem.click({ force: true }).catch(() => null);
+                        const innerListItem = targetItem.locator('walla-list-item').first();
+                        if (await innerListItem.count().catch(() => 0)) {
+                            await innerListItem.click({ force: true }).catch(() => null);
+                        }
                         await this.randomDelay(1000, 1800);
                         selected = true;
                         // Check if subcategories opened (dropdown remains open with visible subcategory items)
-                        const subcatItems = page.locator('walla-floating-area:not([class*="hidden"]) walla-dropdown-item, walla-dropdown-item:visible, [role="option"]:visible');
+                        const subcatItems = page.locator('walla-floating-area:not([class*="hidden"]) walla-dropdown-item, walla-floating-area:not([class*="hidden"]) walla-list-item.sc-walla-dropdown-item, walla-dropdown-item:visible, [role="option"]:visible');
                         const subcatCount = await subcatItems.count().catch(() => 0);
                         console.log('[Browser] Visible subcategory items after first click: %d', subcatCount);
                         if (subcatCount > 0) {
                             let targetSubcat = subcatItems.first();
                             for (const term of preferredCatTerms) {
+                                const escaped = term.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
                                 const matchedSub = subcatItems
-                                    .filter({ hasText: new RegExp(term.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&'), 'i') })
+                                    .filter({ hasText: new RegExp(escaped, 'i') })
+                                    .or(page.locator(`walla-floating-area:not([class*="hidden"]) walla-dropdown-item[aria-label*="${term}" i]`))
                                     .first();
                                 if (await matchedSub.isVisible({ timeout: 400 }).catch(() => false)) {
                                     targetSubcat = matchedSub;
@@ -1716,27 +1800,37 @@ class BrowserService {
                                 '').trim().replace(/\s+/g, ' ');
                             console.log('[Browser] Selecting subcategory: "%s"', subcatText);
                             await targetSubcat.scrollIntoViewIfNeeded().catch(() => null);
-                            await targetSubcat.click().catch(() => targetSubcat.click({ force: true })).catch(() => null);
+                            await targetSubcat.click({ force: true }).catch(() => null);
+                            const innerSubListItem = targetSubcat.locator('walla-list-item').first();
+                            if (await innerSubListItem.count().catch(() => 0)) {
+                                await innerSubListItem.click({ force: true }).catch(() => null);
+                            }
                             await this.randomDelay(1000, 1800);
                         }
                     }
                     if (!selected) {
-                        const anyItem = page.locator('walla-dropdown-item:visible, [role="option"]:visible').first();
-                        if (await anyItem.isVisible({ timeout: 1500 }).catch(() => false)) {
-                            await anyItem.click({ force: true }).catch(() => null);
-                            await this.randomDelay(1000, 1500);
+                        console.log('[Browser] Playwright locator saw 0 category items, trying deep DOM click...');
+                        selected = await clickCategoryItemViaDeepDom(preferredCatTerms);
+                        if (selected) {
+                            await this.randomDelay(1000, 1800);
+                            // Also try selecting subcategory via deep DOM if dropdown stayed open
+                            await clickCategoryItemViaDeepDom(preferredCatTerms);
+                            await this.randomDelay(800, 1400);
                         }
                     }
                 }
                 else {
-                    // Fallback: check if suggested category cards/buttons exist outside walla-dropdown
+                    // Fallback: check if suggested category cards/buttons/walla-list-item exist outside walla-dropdown
                     const suggestedCatBtn = page
-                        .locator('[data-testid*="category" i] button, [class*="category" i] [role="button"], walla-list-item:visible')
+                        .locator('[data-testid*="category" i] button, [class*="category" i] [role="button"], walla-list-item.sc-walla-dropdown-item, walla-list-item:visible')
                         .first();
                     if (await suggestedCatBtn.isVisible({ timeout: 1500 }).catch(() => false)) {
                         console.log('[Browser] Clicking suggested category card/button...');
-                        await suggestedCatBtn.click().catch(() => suggestedCatBtn.click({ force: true })).catch(() => null);
+                        await suggestedCatBtn.click({ force: true }).catch(() => null);
                         await this.randomDelay(1000, 1800);
+                    }
+                    else {
+                        await clickCategoryItemViaDeepDom(preferredCatTerms);
                     }
                 }
                 // Check if a "Continuar" button is present and enabled after category step
