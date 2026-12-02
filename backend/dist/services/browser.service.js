@@ -1654,8 +1654,6 @@ class BrowserService {
                 .or(page.getByText('Revisa la información'))
                 .or(page.getByText('Detalles del producto'))
                 .first();
-            const preferredCatTerms = [product.subcategory, product.category]
-                .filter((v) => Boolean(v && v.trim() && v.toLowerCase() !== 'auto'));
             for (let catAttempt = 1; catAttempt <= 3; catAttempt++) {
                 const formAlreadyVisible = await formDetector.isVisible().catch(() => false);
                 if (formAlreadyVisible) {
@@ -1667,8 +1665,8 @@ class BrowserService {
                 const catDropdown = page
                     .locator('walla-dropdown .walla-dropdown__inner-input[role="button"], walla-dropdown div[role="button"], walla-dropdown .walla-dropdown__inner-input, walla-dropdown')
                     .first();
-                const clickCategoryItemViaDeepDom = async (terms) => {
-                    return await page.evaluate((preferredTerms) => {
+                const clickFirstCategoryItemViaDeepDom = async () => {
+                    return await page.evaluate(() => {
                         function queryAllDeep(selector, root = document) {
                             let results = Array.from(root.querySelectorAll(selector));
                             const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
@@ -1701,18 +1699,7 @@ class BrowserService {
                         }
                         if (candidates.length === 0)
                             return false;
-                        let target;
-                        for (const term of preferredTerms) {
-                            target = candidates.find((it) => {
-                                const aria = (it.getAttribute('aria-label') || '').toLowerCase();
-                                const txt = (it.textContent || '').toLowerCase();
-                                return aria.includes(term.toLowerCase()) || txt.includes(term.toLowerCase());
-                            });
-                            if (target)
-                                break;
-                        }
-                        if (!target)
-                            target = candidates[0];
+                        const target = candidates[0];
                         target.scrollIntoView({ block: 'center' });
                         target.click();
                         target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
@@ -1727,7 +1714,7 @@ class BrowserService {
                             parentItem.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
                         }
                         return true;
-                    }, terms).catch(() => false);
+                    }).catch(() => false);
                 };
                 if (await catDropdown.isVisible({ timeout: 5000 }).catch(() => false)) {
                     console.log('[Browser] Opening category dropdown...');
@@ -1748,28 +1735,17 @@ class BrowserService {
                         }
                     }).catch(() => null);
                     await this.randomDelay(600, 1000);
-                    // Only look at VISIBLE / OPEN dropdown items (never hidden closed dropdowns)
+                    // Always select the FIRST suggested category
                     const visibleItems = page.locator('walla-floating-area:not([class*="hidden"]) walla-dropdown-item, walla-floating-area:not([class*="hidden"]) walla-list-item.sc-walla-dropdown-item, walla-dropdown-item:visible, [role="option"]:visible');
                     const itemCount = await visibleItems.count().catch(() => 0);
                     console.log('[Browser] Found %d visible items in category dropdown', itemCount);
                     let selected = false;
                     if (itemCount > 0) {
-                        let targetItem = visibleItems.first();
-                        for (const term of preferredCatTerms) {
-                            const escaped = term.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
-                            const matched = visibleItems
-                                .filter({ hasText: new RegExp(escaped, 'i') })
-                                .or(page.locator(`walla-floating-area:not([class*="hidden"]) walla-dropdown-item[aria-label*="${term}" i]`))
-                                .first();
-                            if (await matched.isVisible({ timeout: 400 }).catch(() => false)) {
-                                targetItem = matched;
-                                break;
-                            }
-                        }
+                        const targetItem = visibleItems.first();
                         const firstText = ((await targetItem.getAttribute('aria-label').catch(() => '')) ||
                             (await targetItem.textContent().catch(() => '')) ||
                             '').trim().replace(/\s+/g, ' ');
-                        console.log('[Browser] Selecting category: "%s"', firstText);
+                        console.log('[Browser] Selecting first suggested category: "%s"', firstText);
                         await targetItem.scrollIntoViewIfNeeded().catch(() => null);
                         await targetItem.click({ force: true }).catch(() => null);
                         const innerListItem = targetItem.locator('walla-list-item').first();
@@ -1783,22 +1759,11 @@ class BrowserService {
                         const subcatCount = await subcatItems.count().catch(() => 0);
                         console.log('[Browser] Visible subcategory items after first click: %d', subcatCount);
                         if (subcatCount > 0) {
-                            let targetSubcat = subcatItems.first();
-                            for (const term of preferredCatTerms) {
-                                const escaped = term.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
-                                const matchedSub = subcatItems
-                                    .filter({ hasText: new RegExp(escaped, 'i') })
-                                    .or(page.locator(`walla-floating-area:not([class*="hidden"]) walla-dropdown-item[aria-label*="${term}" i]`))
-                                    .first();
-                                if (await matchedSub.isVisible({ timeout: 400 }).catch(() => false)) {
-                                    targetSubcat = matchedSub;
-                                    break;
-                                }
-                            }
+                            const targetSubcat = subcatItems.first();
                             const subcatText = ((await targetSubcat.getAttribute('aria-label').catch(() => '')) ||
                                 (await targetSubcat.textContent().catch(() => '')) ||
                                 '').trim().replace(/\s+/g, ' ');
-                            console.log('[Browser] Selecting subcategory: "%s"', subcatText);
+                            console.log('[Browser] Selecting first subcategory: "%s"', subcatText);
                             await targetSubcat.scrollIntoViewIfNeeded().catch(() => null);
                             await targetSubcat.click({ force: true }).catch(() => null);
                             const innerSubListItem = targetSubcat.locator('walla-list-item').first();
@@ -1810,11 +1775,11 @@ class BrowserService {
                     }
                     if (!selected) {
                         console.log('[Browser] Playwright locator saw 0 category items, trying deep DOM click...');
-                        selected = await clickCategoryItemViaDeepDom(preferredCatTerms);
+                        selected = await clickFirstCategoryItemViaDeepDom();
                         if (selected) {
                             await this.randomDelay(1000, 1800);
-                            // Also try selecting subcategory via deep DOM if dropdown stayed open
-                            await clickCategoryItemViaDeepDom(preferredCatTerms);
+                            // Also try selecting first subcategory via deep DOM if dropdown stayed open
+                            await clickFirstCategoryItemViaDeepDom();
                             await this.randomDelay(800, 1400);
                         }
                     }
@@ -1825,12 +1790,12 @@ class BrowserService {
                         .locator('[data-testid*="category" i] button, [class*="category" i] [role="button"], walla-list-item.sc-walla-dropdown-item, walla-list-item:visible')
                         .first();
                     if (await suggestedCatBtn.isVisible({ timeout: 1500 }).catch(() => false)) {
-                        console.log('[Browser] Clicking suggested category card/button...');
+                        console.log('[Browser] Clicking first suggested category card/button...');
                         await suggestedCatBtn.click({ force: true }).catch(() => null);
                         await this.randomDelay(1000, 1800);
                     }
                     else {
-                        await clickCategoryItemViaDeepDom(preferredCatTerms);
+                        await clickFirstCategoryItemViaDeepDom();
                     }
                 }
                 // Check if a "Continuar" button is present and enabled after category step
