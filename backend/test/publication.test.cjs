@@ -543,3 +543,121 @@ test('Vinted preserves choices already made by the form', { timeout: 15000 }, as
   assert.equal(await service.selectCategory('Mujer', 'Decoración', true), true);
   assert.equal(await page.locator('#category').inputValue(), 'Hogar > Decoración');
 });
+
+test('Wallapop selects Estado* and fills all required walla-dropdown and input fields', { timeout: 30000 }, async t => {
+  const { chromium } = require('playwright');
+  const { browserService } = require('../dist/services/browser.service');
+  const browser = await chromium.launch({ channel: 'chrome' }).catch(() => chromium.launch());
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  browserService.page = page;
+  t.after(() => { browserService.page = null; });
+
+  await page.setContent(`
+    <style>
+      .walla-floating-area__wrapper--hidden [slot="floating-area-content"] { display: none; }
+    </style>
+    <div class="row">
+      <walla-dropdown aria-label="Color" data-testid="color">
+        <walla-floating-area class="walla-floating-area__wrapper--hidden">
+          <div class="walla-dropdown__inner-input" role="button" aria-label="Color">
+            <walla-text-input><label>Color</label><input type="text"></walla-text-input>
+            <input class="walla-dropdown__inner-input__hidden-input" id="color" name="color" type="hidden" value="">
+          </div>
+          <div slot="floating-area-content">
+            <walla-dropdown-item role="option" aria-label="Negro" aria-selected="false"></walla-dropdown-item>
+          </div>
+        </walla-floating-area>
+      </walla-dropdown>
+
+      <walla-dropdown aria-label="Marca*" data-testid="brand">
+        <walla-floating-area class="walla-floating-area__wrapper--hidden">
+          <div class="walla-dropdown__inner-input" role="button" aria-label="Marca*">
+            <walla-text-input><label>Marca*</label><input type="text"></walla-text-input>
+            <input class="walla-dropdown__inner-input__hidden-input" id="brand" name="brand" type="hidden" value="">
+          </div>
+          <div slot="floating-area-content">
+            <walla-dropdown-item role="option" aria-label="Otro" aria-selected="false"></walla-dropdown-item>
+          </div>
+        </walla-floating-area>
+      </walla-dropdown>
+
+      <walla-text-input>
+        <label for="title">Título*</label>
+        <input id="title" name="title" type="text" value="">
+      </walla-text-input>
+
+      <walla-text-input>
+        <label for="description">Descripción*</label>
+        <textarea id="description" name="description"></textarea>
+      </walla-text-input>
+
+      <walla-dropdown aria-label="Estado*" data-testid="condition">
+        <walla-floating-area class="walla-floating-area__wrapper--hidden">
+          <div class="walla-dropdown__inner-input" role="button" aria-label="Estado*">
+            <walla-text-input><label>Estado*</label><input type="text"></walla-text-input>
+            <input class="walla-dropdown__inner-input__hidden-input" id="condition" name="condition" type="hidden" value="">
+          </div>
+          <div slot="floating-area-content">
+            <walla-dropdown-item role="option" aria-label="Nuevo" aria-selected="false"></walla-dropdown-item>
+            <walla-dropdown-item role="option" aria-label="Como nuevo" aria-selected="false"></walla-dropdown-item>
+            <walla-dropdown-item role="option" aria-label="En buen estado" aria-selected="false"></walla-dropdown-item>
+            <walla-dropdown-item role="option" aria-label="En condiciones aceptables" aria-selected="false"></walla-dropdown-item>
+            <walla-dropdown-item role="option" aria-label="Lo ha dado todo" aria-selected="false"></walla-dropdown-item>
+          </div>
+        </walla-floating-area>
+      </walla-dropdown>
+
+      <walla-text-input>
+        <label for="price_amount">Precio*</label>
+        <input id="price_amount" name="price_amount" type="text" value="">
+      </walla-text-input>
+    </div>
+    <script>
+      document.querySelectorAll('walla-dropdown').forEach(dd => {
+        const area = dd.querySelector('walla-floating-area');
+        const btn = dd.querySelector('.walla-dropdown__inner-input');
+        const hidden = dd.querySelector('.walla-dropdown__inner-input__hidden-input');
+        const disp = dd.querySelector('walla-text-input input');
+        btn.addEventListener('click', () => {
+          area.classList.toggle('walla-floating-area__wrapper--hidden');
+        });
+        dd.querySelectorAll('walla-dropdown-item').forEach(item => {
+          item.addEventListener('click', () => {
+            dd.querySelectorAll('walla-dropdown-item').forEach(i => i.setAttribute('aria-selected', 'false'));
+            item.setAttribute('aria-selected', 'true');
+            const label = item.getAttribute('aria-label') || '';
+            hidden.value = label.toLowerCase().replace(/\\s+/g, '_');
+            disp.value = label;
+            area.classList.add('walla-floating-area__wrapper--hidden');
+          });
+        });
+      });
+    </script>
+  `);
+
+  const product = {
+    id: 'test-wp',
+    title: 'Mesa de madera',
+    description: 'Mesa en muy buen estado',
+    price: 45,
+    condition: 'good',
+    category: 'Hogar',
+    subcategory: 'Muebles',
+  };
+
+  assert.equal(await browserService.selectCondition(page, product.condition), true);
+  assert.equal(await page.locator('#condition').inputValue(), 'en_buen_estado');
+  assert.equal(await page.locator('#color').inputValue(), '');
+
+  const fixed = await browserService.ensureRequiredFieldsFilled(page, product);
+  assert.ok(fixed.includes('Título*'));
+  assert.ok(fixed.includes('Descripción*'));
+  assert.ok(fixed.includes('Precio*'));
+  assert.ok(fixed.includes('Marca*'));
+
+  assert.equal(await page.locator('#title').inputValue(), 'Mesa de madera');
+  assert.equal(await page.locator('#description').inputValue(), 'Mesa en muy buen estado');
+  assert.equal(await page.locator('#price_amount').inputValue(), '45');
+  assert.equal(await page.locator('#brand').inputValue(), 'otro');
+});

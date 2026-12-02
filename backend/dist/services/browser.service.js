@@ -498,9 +498,10 @@ class BrowserService {
                 good: ['En buen estado', 'Buen estado', 'Good condition', 'Good'],
                 used_good: ['En buen estado', 'Buen estado', 'Good condition', 'Good'],
                 'en buen estado': ['En buen estado', 'Buen estado', 'Good condition', 'Good'],
-                fair: ['Aceptable', 'Con marcas de uso', 'Fair'],
-                used_fair: ['Aceptable', 'Con marcas de uso', 'Fair'],
-                aceptable: ['Aceptable', 'Con marcas de uso', 'Fair'],
+                fair: ['En condiciones aceptables', 'Aceptable', 'Con marcas de uso', 'Fair'],
+                used_fair: ['En condiciones aceptables', 'Aceptable', 'Con marcas de uso', 'Fair'],
+                aceptable: ['En condiciones aceptables', 'Aceptable', 'Con marcas de uso', 'Fair'],
+                'en condiciones aceptables': ['En condiciones aceptables', 'Aceptable', 'Con marcas de uso', 'Fair'],
                 poor: ['Lo ha dado todo', 'Para piezas', 'No funciona', 'For parts'],
                 'para piezas': ['Lo ha dado todo', 'Para piezas', 'No funciona', 'For parts'],
                 'lo ha dado todo': ['Lo ha dado todo', 'Para piezas', 'No funciona', 'For parts'],
@@ -549,25 +550,42 @@ class BrowserService {
                         }
                         return results;
                     }
+                    const allKnown = ['nuevo', 'como nuevo', 'en buen estado', 'buen estado', 'en condiciones aceptables', 'aceptable', 'lo ha dado todo', 'para piezas'];
                     const dropdowns = queryAllDeep('walla-dropdown, tsl-dropdown, walla-select, div[class*="dropdown" i]');
                     for (const d of dropdowns) {
                         const txt = (d.textContent || '').trim();
+                        const ariaLbl = (d.getAttribute('aria-label') || '').toLowerCase();
                         const lbl = (d.getAttribute('label') || '').toLowerCase();
+                        const testId = (d.getAttribute('data-testid') || '').toLowerCase();
                         const id = (d.getAttribute('id') || '').toLowerCase();
                         const name = (d.getAttribute('name') || '').toLowerCase();
-                        if (lbl.includes('estado') ||
+                        const hasConditionInput = Boolean(d.querySelector('input#condition, input[name="condition"]'));
+                        if (hasConditionInput ||
+                            testId === 'condition' ||
+                            ariaLbl.includes('estado') ||
+                            lbl.includes('estado') ||
                             id.includes('estado') ||
                             id.includes('condition') ||
                             name.includes('estado') ||
                             name.includes('condition') ||
                             (/\bestado\b/i.test(txt) && !txt.includes('marca') && !txt.includes('color') && !txt.includes('categoría'))) {
-                            const valEl = d.querySelector('.walla-dropdown__inner-input, [class*="value" i], [class*="selected" i], [role="button"]');
-                            const valText = (valEl?.textContent || txt).trim();
-                            if (labels.some(l => valText.toLowerCase().includes(l.toLowerCase()))) {
+                            // 1. Check hidden input or visible text input value (Stencil walla-dropdown stores value in <input>)
+                            const hiddenInp = d.querySelector('input.walla-dropdown__inner-input__hidden-input, input#condition, input[name="condition"]');
+                            if (hiddenInp && hiddenInp.value && hiddenInp.value.trim() !== '') {
                                 return true;
                             }
-                            const allKnown = ['nuevo', 'como nuevo', 'en buen estado', 'buen estado', 'aceptable', 'lo ha dado todo', 'para piezas'];
-                            if (allKnown.some(k => valText.toLowerCase().includes(k))) {
+                            const displayInp = d.querySelector('walla-text-input input, input:not([type="hidden"])');
+                            if (displayInp && displayInp.value && displayInp.value.trim() !== '') {
+                                return true;
+                            }
+                            // 2. Check selected dropdown item
+                            if (d.querySelector('walla-dropdown-item[aria-selected="true"], [role="option"][aria-selected="true"]')) {
+                                return true;
+                            }
+                            // 3. Fallback: check inner text
+                            const valEl = d.querySelector('.walla-dropdown__inner-input, [class*="value" i], [class*="selected" i], [role="button"]');
+                            const valText = (valEl?.textContent || '').trim().toLowerCase();
+                            if (labels.some(l => valText.includes(l.toLowerCase())) || allKnown.some(k => valText.includes(k))) {
                                 return true;
                             }
                         }
@@ -669,14 +687,14 @@ class BrowserService {
                     return true;
                 }
                 // ── Phase 2: Find & Open Dropdown
-                const dropdownLocator = page
-                    .locator('walla-dropdown[label*="estado" i], tsl-dropdown[label*="estado" i]')
-                    .locator('div[role="button"], .walla-dropdown__inner-input, button, [class*="inner" i]')
-                    .or(page.locator('walla-dropdown[label*="estado" i], tsl-dropdown[label*="estado" i]'))
+                const conditionDropdownRoot = page
+                    .locator('walla-dropdown[data-testid="condition"], walla-dropdown[aria-label*="Estado" i], walla-dropdown:has(input#condition), walla-dropdown:has(input[name="condition"]), walla-dropdown[label*="estado" i], tsl-dropdown[label*="estado" i]')
                     .or(page
                     .locator('walla-dropdown, tsl-dropdown, walla-select, div[class*="dropdown" i]')
-                    .filter({ hasText: /\bEstado\b/i })
-                    .locator('div[role="button"], .walla-dropdown__inner-input, button, [class*="inner" i]'))
+                    .filter({ hasText: /\bEstado\b/i }))
+                    .first();
+                const dropdownLocator = conditionDropdownRoot
+                    .locator('div[role="button"], .walla-dropdown__inner-input, button, [class*="inner" i]')
                     .or(page.locator('[id*="condition" i], [name*="condition" i], [formcontrolname*="condition" i], [id*="estado" i]').locator('div[role="button"], .walla-dropdown__inner-input, button, [class*="inner" i]'))
                     .or(page
                     .locator('text=/^\\s*Estado\\s*\\*?\\s*$/i')
@@ -685,12 +703,15 @@ class BrowserService {
                 if (await dropdownLocator.isVisible({ timeout: 2500 }).catch(() => false)) {
                     console.log('[Browser] [Estado] Clicking dropdown via locator...');
                     await dropdownLocator.scrollIntoViewIfNeeded().catch(() => null);
-                    await dropdownLocator.click({ force: true }).catch(() => null);
+                    await dropdownLocator.click().catch(() => dropdownLocator.click({ force: true })).catch(() => null);
                     await this.randomDelay(500, 900);
                 }
-                // Check if options appeared or if we need deep DOM trigger
-                const optionsLocator = page.locator('walla-dropdown-item, tsl-dropdown-item, [role="option"], walla-floating-area:not([class*="hidden"]) *').first();
-                const optionsVisible = await optionsLocator.isVisible({ timeout: 1200 }).catch(() => false);
+                // Check if options appeared inside the condition dropdown or open floating area
+                const openOptionsLocator = conditionDropdownRoot
+                    .locator('walla-floating-area:not([class*="hidden"]) walla-dropdown-item, walla-dropdown-item:visible, [role="option"]:visible')
+                    .or(page.locator('walla-floating-area:not([class*="hidden"]) walla-dropdown-item, walla-dropdown-item:visible, tsl-dropdown-item:visible, [role="option"]:visible'))
+                    .first();
+                const optionsVisible = await openOptionsLocator.isVisible({ timeout: 1200 }).catch(() => false);
                 if (!optionsVisible) {
                     console.log('[Browser] [Estado] Dropdown options not visible yet, triggering deep DOM click...');
                     await page.evaluate(() => {
@@ -707,11 +728,17 @@ class BrowserService {
                         }
                         const dropdowns = queryAllDeep('walla-dropdown, tsl-dropdown, walla-select, [class*="dropdown" i]');
                         for (const d of dropdowns) {
+                            const ariaLbl = (d.getAttribute('aria-label') || '').toLowerCase();
+                            const testId = (d.getAttribute('data-testid') || '').toLowerCase();
                             const lbl = (d.getAttribute('label') || '').toLowerCase();
                             const txt = (d.textContent || '').trim().toLowerCase();
                             const id = (d.getAttribute('id') || '').toLowerCase();
                             const name = (d.getAttribute('name') || '').toLowerCase();
-                            if (lbl.includes('estado') ||
+                            const hasCondInput = Boolean(d.querySelector('input#condition, input[name="condition"]'));
+                            if (hasCondInput ||
+                                testId === 'condition' ||
+                                ariaLbl.includes('estado') ||
+                                lbl.includes('estado') ||
                                 id.includes('estado') ||
                                 id.includes('condition') ||
                                 name.includes('estado') ||
@@ -755,24 +782,36 @@ class BrowserService {
                     }).catch(() => false);
                     await this.randomDelay(600, 1000);
                 }
-                // ── Phase 3: Select Condition Option
+                // ── Phase 3: Select Condition Option (scoped to Condition dropdown or open floating area)
                 let conditionSelected = false;
-                // Try Playwright locators for visible dropdown items
+                // Try Playwright locators scoped to condition dropdown items (matching aria-label or text)
                 for (const label of conditionLabels) {
-                    const itemLocator = page
-                        .locator('walla-dropdown-item, tsl-dropdown-item, [role="option"], walla-floating-area walla-dropdown-item, li[role="option"], .walla-dropdown-item')
-                        .filter({ hasText: new RegExp(label, 'i') })
+                    const escaped = label.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+                    const byAttr = conditionDropdownRoot
+                        .locator(`walla-dropdown-item[aria-label*="${label}" i], [role="option"][aria-label*="${label}" i]`)
                         .first();
-                    if (await itemLocator.isVisible({ timeout: 1500 }).catch(() => false)) {
+                    const byText = conditionDropdownRoot
+                        .locator('walla-dropdown-item, tsl-dropdown-item, [role="option"], .walla-dropdown-item')
+                        .filter({ hasText: new RegExp(escaped, 'i') })
+                        .first();
+                    const openByAttr = page
+                        .locator(`walla-floating-area:not([class*="hidden"]) walla-dropdown-item[aria-label*="${label}" i], walla-floating-area:not([class*="hidden"]) [role="option"][aria-label*="${label}" i]`)
+                        .first();
+                    const candidate = (await byAttr.count().catch(() => 0)) > 0
+                        ? byAttr
+                        : (await openByAttr.count().catch(() => 0)) > 0
+                            ? openByAttr
+                            : byText;
+                    if (await candidate.isVisible({ timeout: 1200 }).catch(() => false)) {
                         console.log('[Browser] [Estado] Selecting condition option by label: %s', label);
-                        await itemLocator.scrollIntoViewIfNeeded().catch(() => null);
-                        await itemLocator.click({ force: true }).catch(() => null);
+                        await candidate.scrollIntoViewIfNeeded().catch(() => null);
+                        await candidate.click().catch(() => candidate.click({ force: true })).catch(() => null);
                         conditionSelected = true;
                         await this.randomDelay(500, 900);
                         break;
                     }
                 }
-                // If not selected via locator, use deep evaluate with text and index fallback
+                // If not selected via locator, use deep evaluate scoped to the Condition dropdown (matching aria-label or text)
                 if (!conditionSelected) {
                     conditionSelected = await page.evaluate(({ labels, targetIdx }) => {
                         function queryAllDeep(selector, root = document) {
@@ -786,14 +825,29 @@ class BrowserService {
                             }
                             return results;
                         }
-                        const items = queryAllDeep('walla-dropdown-item, tsl-dropdown-item, [role="option"], .walla-dropdown-item, walla-floating-area [role="button"], li[role="option"], li');
+                        // Find the condition dropdown container first so we don't accidentally click Color/Material items
+                        const dropdowns = queryAllDeep('walla-dropdown, tsl-dropdown, walla-select');
+                        const condDropdown = dropdowns.find((d) => {
+                            const ariaLbl = (d.getAttribute('aria-label') || '').toLowerCase();
+                            const testId = (d.getAttribute('data-testid') || '').toLowerCase();
+                            const lbl = (d.getAttribute('label') || '').toLowerCase();
+                            const txt = (d.textContent || '').trim().toLowerCase();
+                            return (Boolean(d.querySelector('input#condition, input[name="condition"]')) ||
+                                testId === 'condition' ||
+                                ariaLbl.includes('estado') ||
+                                lbl.includes('estado') ||
+                                (/\bestado\b/i.test(txt) && !txt.includes('color') && !txt.includes('material')));
+                        });
+                        const searchRoot = condDropdown || document;
+                        const items = queryAllDeep('walla-dropdown-item, tsl-dropdown-item, [role="option"], .walla-dropdown-item', searchRoot);
                         const visibleItems = items.filter(it => it.offsetParent !== null || it.offsetHeight > 0);
                         const pool = visibleItems.length > 0 ? visibleItems : items;
-                        // 1. Text match
+                        // 1. Match by aria-label or textContent
                         for (const label of labels) {
                             const target = pool.find((it) => {
+                                const aria = (it.getAttribute('aria-label') || '').trim().toLowerCase();
                                 const t = (it.textContent || '').trim().toLowerCase();
-                                return t.includes(label.toLowerCase());
+                                return aria.includes(label.toLowerCase()) || t.includes(label.toLowerCase());
                             });
                             if (target) {
                                 target.scrollIntoView({ block: 'center' });
@@ -802,8 +856,8 @@ class BrowserService {
                                 return true;
                             }
                         }
-                        // 2. Index match fallback
-                        if (pool.length > 0) {
+                        // 2. Index match fallback (only within condDropdown or visibleItems)
+                        if ((condDropdown || visibleItems.length > 0) && pool.length > 0) {
                             const safeIdx = Math.min(Math.max(0, targetIdx), pool.length - 1);
                             const target = pool[safeIdx];
                             if (target) {
@@ -829,11 +883,7 @@ class BrowserService {
                     console.log('[Browser] [Estado] Verified that Estado is selected on attempt %d!', attempt);
                     return true;
                 }
-                if (conditionSelected) {
-                    console.log('[Browser] [Estado] Condition clicked on attempt %d, assuming success', attempt);
-                    return true;
-                }
-                console.warn('[Browser] [Estado] Condition selection attempt %d did not complete, retrying...', attempt);
+                console.warn('[Browser] [Estado] Condition selection attempt %d did not verify as selected, retrying...', attempt);
                 await this.randomDelay(800, 1500);
             }
             console.warn('[Browser] [Estado] Could not select condition after all attempts');
@@ -843,6 +893,238 @@ class BrowserService {
             console.warn('[Browser] [Estado] Error selecting condition:', err?.message || err);
             return false;
         }
+    }
+    /**
+     * Scans the Wallapop upload form for any required fields (marked with `*`, `required`,
+     * `aria-required="true"`, or `aria-invalid="true"`) that are still empty, and fills them.
+     * Returns the list of field labels/names that were found empty and attempted.
+     */
+    async ensureRequiredFieldsFilled(page, product) {
+        const fixedFields = [];
+        // 1. Verify core known inputs (title, description, price_amount)
+        const coreTextFields = [
+            { selector: 'input#title, input[name="title"]', value: product.title.slice(0, 50), name: 'Título*' },
+            { selector: 'textarea#description, textarea[name="description"]', value: product.description.slice(0, 640), name: 'Descripción*' },
+            { selector: 'input#price_amount, input[name="price_amount"]', value: String(product.price), name: 'Precio*' },
+        ];
+        for (const field of coreTextFields) {
+            const loc = page.locator(field.selector).first();
+            if (await loc.isVisible({ timeout: 500 }).catch(() => false)) {
+                const currentVal = (await loc.inputValue().catch(() => '')).trim();
+                if (!currentVal) {
+                    console.warn('[Browser] [RequiredCheck] Core field "%s" is empty! Refilling...', field.name);
+                    await loc.scrollIntoViewIfNeeded().catch(() => null);
+                    await loc.click({ force: true }).catch(() => null);
+                    await loc.fill(field.value);
+                    await loc.press('Tab').catch(() => null);
+                    fixedFields.push(field.name);
+                    await this.randomDelay(300, 600);
+                }
+            }
+        }
+        // 2. Verify Estado* (condition)
+        const estadoEmpty = await page.evaluate(() => {
+            const condInput = document.querySelector('input#condition, input[name="condition"]');
+            if (condInput) {
+                if (condInput.value && condInput.value.trim() !== '')
+                    return false;
+                const dd = condInput.closest('walla-dropdown');
+                if (dd) {
+                    const disp = dd.querySelector('walla-text-input input');
+                    if (disp && disp.value && disp.value.trim() !== '')
+                        return false;
+                    if (dd.querySelector('walla-dropdown-item[aria-selected="true"]'))
+                        return false;
+                }
+                return true;
+            }
+            return false;
+        }).catch(() => false);
+        if (estadoEmpty) {
+            console.warn('[Browser] [RequiredCheck] Estado* is empty! Re-running selectCondition...');
+            await this.selectCondition(page, product.condition);
+            fixedFields.push('Estado*');
+        }
+        // 3. Scan for ANY other empty required text inputs / textareas (not inside walla-dropdown)
+        const fallbackText = ((product.subcategory && product.subcategory.toLowerCase() !== 'auto' ? product.subcategory : '') ||
+            (product.category && product.category.toLowerCase() !== 'auto' ? product.category : '') ||
+            product.title.split(/\s+/)[0] ||
+            'Otro').trim();
+        const emptyRequiredInputs = await page.evaluate(() => {
+            const missing = [];
+            const inputs = Array.from(document.querySelectorAll('input:not([type="hidden"]):not([type="file"]):not([type="search"]):not([type="checkbox"]):not([type="radio"]), textarea'));
+            for (const el of inputs) {
+                if (el.closest('walla-dropdown'))
+                    continue; // Handled in dropdown pass
+                if (el.disabled || el.readOnly)
+                    continue;
+                const rect = el.getBoundingClientRect();
+                if (rect.width === 0 || rect.height === 0)
+                    continue;
+                const wrapper = el.closest('walla-text-input, tsl-upload-form-field-host, [class*="field" i], div');
+                const labelEl = (el.id ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`) : null) || wrapper?.querySelector('label');
+                const labelText = (labelEl?.textContent || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').trim();
+                const isRequired = el.required ||
+                    el.getAttribute('aria-required') === 'true' ||
+                    el.getAttribute('aria-invalid') === 'true' ||
+                    labelText.includes('*');
+                if (isRequired && (!el.value || el.value.trim() === '')) {
+                    missing.push({
+                        id: el.id || '',
+                        name: el.getAttribute('name') || '',
+                        label: labelText || el.id || el.getAttribute('name') || 'unknown-input',
+                        maxLen: el.maxLength > 0 ? el.maxLength : 50,
+                        isTextarea: el.tagName.toLowerCase() === 'textarea',
+                    });
+                }
+            }
+            return missing;
+        }).catch(() => []);
+        for (const item of emptyRequiredInputs) {
+            const sel = item.id
+                ? `#${item.id}`
+                : item.name
+                    ? `${item.isTextarea ? 'textarea' : 'input'}[name="${item.name}"]`
+                    : null;
+            if (!sel)
+                continue;
+            const loc = page.locator(sel).first();
+            if (await loc.isVisible({ timeout: 500 }).catch(() => false)) {
+                const val = /precio|price/i.test(item.label)
+                    ? String(product.price)
+                    : /t[ií]tulo|title/i.test(item.label)
+                        ? product.title.slice(0, item.maxLen)
+                        : /descrip/i.test(item.label)
+                            ? product.description.slice(0, item.maxLen)
+                            : fallbackText.slice(0, item.maxLen);
+                console.warn('[Browser] [RequiredCheck] Filling empty required input "%s" with "%s"', item.label, val);
+                await loc.scrollIntoViewIfNeeded().catch(() => null);
+                await loc.click({ force: true }).catch(() => null);
+                await loc.fill(val);
+                await loc.press('Tab').catch(() => null);
+                fixedFields.push(item.label);
+                await this.randomDelay(300, 600);
+            }
+        }
+        // 4. Scan for ANY empty required walla-dropdown (e.g. Marca*, Talla*, Tipo*, etc.)
+        const emptyDropdowns = await page.evaluate(() => {
+            const missing = [];
+            const dropdowns = Array.from(document.querySelectorAll('walla-dropdown'));
+            for (const dd of dropdowns) {
+                const rect = dd.getBoundingClientRect();
+                if (rect.width === 0 || rect.height === 0)
+                    continue;
+                const testId = dd.getAttribute('data-testid') || '';
+                const ariaLabel = dd.getAttribute('aria-label') || '';
+                const hiddenInp = dd.querySelector('input.walla-dropdown__inner-input__hidden-input, input[type="hidden"]');
+                const hiddenId = hiddenInp?.id || '';
+                const hiddenName = hiddenInp?.getAttribute('name') || '';
+                const dispInp = dd.querySelector('walla-text-input input, input:not([type="hidden"])');
+                const labelEl = dd.querySelector('walla-text-input label, label');
+                const labelText = (labelEl?.textContent || ariaLabel || dd.getAttribute('label') || '').trim();
+                const triggerBtn = dd.querySelector('.walla-dropdown__inner-input[role="button"], div[role="button"]');
+                const isInvalid = triggerBtn?.getAttribute('aria-invalid') === 'true' || dd.getAttribute('aria-invalid') === 'true';
+                const isRequired = labelText.includes('*') || ariaLabel.includes('*') || isInvalid;
+                if (!isRequired)
+                    continue;
+                const hasHiddenVal = Boolean(hiddenInp && hiddenInp.value && hiddenInp.value.trim() !== '');
+                const hasDispVal = Boolean(dispInp && dispInp.value && dispInp.value.trim() !== '');
+                const hasSelectedItem = Boolean(dd.querySelector('walla-dropdown-item[aria-selected="true"], [role="option"][aria-selected="true"]'));
+                if (!hasHiddenVal && !hasDispVal && !hasSelectedItem) {
+                    missing.push({ testId, ariaLabel, hiddenId, hiddenName, labelText });
+                }
+            }
+            return missing;
+        }).catch(() => []);
+        for (const dd of emptyDropdowns) {
+            if (dd.testId === 'condition' || dd.hiddenId === 'condition' || /estado/i.test(dd.labelText)) {
+                await this.selectCondition(page, product.condition);
+                fixedFields.push(dd.labelText || 'Estado*');
+                continue;
+            }
+            const ddRoot = dd.testId
+                ? page.locator(`walla-dropdown[data-testid="${dd.testId}"]`).first()
+                : dd.hiddenId
+                    ? page.locator(`walla-dropdown:has(input#${dd.hiddenId})`).first()
+                    : page.locator(`walla-dropdown[aria-label="${dd.ariaLabel}"]`).first();
+            const trigger = ddRoot.locator('.walla-dropdown__inner-input[role="button"], div[role="button"]').first();
+            if (!(await trigger.isVisible({ timeout: 1000 }).catch(() => false)))
+                continue;
+            console.warn('[Browser] [RequiredCheck] Empty required dropdown "%s" detected! Selecting option...', dd.labelText);
+            await trigger.scrollIntoViewIfNeeded().catch(() => null);
+            await trigger.click().catch(() => trigger.click({ force: true })).catch(() => null);
+            await this.randomDelay(500, 900);
+            const preferredTerms = [
+                product.subcategory,
+                product.category,
+                'Otro',
+                'Otros',
+                'Sin marca',
+                'Estándar',
+            ].filter((t) => Boolean(t && t.trim() && t.toLowerCase() !== 'auto'));
+            let picked = false;
+            for (const term of preferredTerms) {
+                const opt = ddRoot
+                    .locator(`walla-dropdown-item[aria-label*="${term}" i]:not([aria-disabled="true"]), [role="option"][aria-label*="${term}" i]:not([aria-disabled="true"])`)
+                    .or(ddRoot.locator('walla-dropdown-item:not([aria-disabled="true"])').filter({ hasText: new RegExp(term.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&'), 'i') }))
+                    .first();
+                if (await opt.isVisible({ timeout: 600 }).catch(() => false)) {
+                    await opt.scrollIntoViewIfNeeded().catch(() => null);
+                    await opt.click().catch(() => opt.click({ force: true })).catch(() => null);
+                    picked = true;
+                    break;
+                }
+            }
+            if (!picked) {
+                const firstOpt = ddRoot.locator('walla-dropdown-item:not([aria-disabled="true"]), [role="option"]:not([aria-disabled="true"])').first();
+                if (await firstOpt.isVisible({ timeout: 800 }).catch(() => false)) {
+                    await firstOpt.scrollIntoViewIfNeeded().catch(() => null);
+                    await firstOpt.click().catch(() => firstOpt.click({ force: true })).catch(() => null);
+                    picked = true;
+                }
+            }
+            if (!picked) {
+                picked = await page.evaluate(({ testId, hiddenId, ariaLabel, terms }) => {
+                    const dd = (testId ? document.querySelector(`walla-dropdown[data-testid="${testId}"]`) : null) ||
+                        (hiddenId ? document.querySelector(`input#${CSS.escape(hiddenId)}`)?.closest('walla-dropdown') : null) ||
+                        (ariaLabel ? document.querySelector(`walla-dropdown[aria-label="${ariaLabel}"]`) : null);
+                    if (!dd)
+                        return false;
+                    const items = Array.from(dd.querySelectorAll('walla-dropdown-item:not([aria-disabled="true"]), [role="option"]:not([aria-disabled="true"])'));
+                    if (items.length === 0)
+                        return false;
+                    let target;
+                    for (const term of terms) {
+                        target = items.find((it) => {
+                            const aria = (it.getAttribute('aria-label') || '').toLowerCase();
+                            const txt = (it.textContent || '').toLowerCase();
+                            return aria.includes(term.toLowerCase()) || txt.includes(term.toLowerCase());
+                        });
+                        if (target)
+                            break;
+                    }
+                    if (!target)
+                        target = items[0];
+                    target.scrollIntoView({ block: 'center' });
+                    target.click();
+                    target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                    return true;
+                }, { testId: dd.testId, hiddenId: dd.hiddenId, ariaLabel: dd.ariaLabel, terms: preferredTerms }).catch(() => false);
+            }
+            if (picked) {
+                await this.randomDelay(300, 600);
+                const stickyBtn = ddRoot.locator('.walla-dropdown__sticky-button walla-button, .walla-dropdown__sticky-button button').first();
+                if (await stickyBtn.isVisible({ timeout: 400 }).catch(() => false)) {
+                    await stickyBtn.click({ force: true }).catch(() => null);
+                }
+                else {
+                    await page.keyboard.press('Escape').catch(() => null);
+                }
+                fixedFields.push(dd.labelText);
+                await this.randomDelay(300, 600);
+            }
+        }
+        return fixedFields;
     }
     async setupErrorObserver(page) {
         try {
@@ -1366,85 +1648,118 @@ class BrowserService {
             await this.dismissPopups(page);
             // ── Step 4: Category & Subcategory selection ─────────────────────────
             console.log('[Browser] Checking Step 4: Category & Subcategory...');
-            await this.randomDelay(1500, 2500);
-            // Check if Wallapop already auto-selected a category and displayed details
-            const formAlreadyVisible = await page
-                .locator('input#title, input[name="title"], textarea#description')
-                .or(page.getByText('Revisa la información'))
-                .first()
-                .isVisible()
-                .catch(() => false);
-            if (formAlreadyVisible) {
-                console.log('[Browser] Category was auto-selected by Wallapop. Details form is already visible.');
-            }
-            else {
-                // Open category dropdown
-                const catDropdown = page
-                    .locator('walla-dropdown div[role="button"], walla-dropdown .walla-dropdown__inner-input, walla-dropdown')
-                    .first();
-                if (await catDropdown.isVisible({ timeout: 8000 }).catch(() => false)) {
-                    console.log('[Browser] Opening category dropdown...');
-                    await catDropdown.scrollIntoViewIfNeeded();
-                    await catDropdown.click({ force: true });
-                    await this.randomDelay(1500, 2500);
-                    // Get suggested items
-                    const items = page.locator('walla-dropdown-item, [role="option"]');
-                    const itemCount = await items.count().catch(() => 0);
-                    console.log('[Browser] Found %d items in category dropdown', itemCount);
-                    let selected = false;
-                    if (itemCount > 0) {
-                        // Click the first suggested category
-                        const firstItem = items.first();
-                        const firstText = (await firstItem.textContent().catch(() => ''))?.trim().replace(/\s+/g, ' ');
-                        console.log('[Browser] Selecting suggested category: "%s"', firstText);
-                        await firstItem.scrollIntoViewIfNeeded();
-                        await firstItem.click({ force: true });
-                        await this.randomDelay(1500, 2500);
-                        selected = true;
-                        // Check if subcategories opened (dropdown remains open with subcategory items)
-                        const subcatItems = page.locator('walla-dropdown-item, [role="option"]');
-                        const subcatCount = await subcatItems.count().catch(() => 0);
-                        console.log('[Browser] Subcategory items count after first click: %d', subcatCount);
-                        if (subcatCount > 0) {
-                            const firstSubcat = subcatItems.first();
-                            const subcatText = (await firstSubcat.textContent().catch(() => ''))?.trim().replace(/\s+/g, ' ');
-                            console.log('[Browser] Selecting subcategory: "%s"', subcatText);
-                            await firstSubcat.scrollIntoViewIfNeeded();
-                            await firstSubcat.click({ force: true });
-                            await this.randomDelay(1500, 2500);
-                        }
-                    }
-                    if (!selected) {
-                        // Fallback: pick any category item
-                        const anyItem = page.locator('walla-dropdown-item, [role="option"], div[role="button"]').first();
-                        if (await anyItem.isVisible({ timeout: 2500 }).catch(() => false)) {
-                            await anyItem.click({ force: true });
-                            await this.randomDelay(1000, 2000);
-                        }
-                    }
-                }
-            }
-            // Check if a "Continuar" button is present and enabled after category step
-            const continueButtons = page.getByRole('button', { name: /Continuar/i });
-            const countCatBtn = await continueButtons.count().catch(() => 0);
-            for (let i = countCatBtn - 1; i >= 0; i--) {
-                const btn = continueButtons.nth(i);
-                if (await btn.isVisible().catch(() => false) && await btn.isEnabled().catch(() => false)) {
-                    console.log('[Browser] Clicking Continuar after category (index %d)...', i);
-                    await btn.click({ force: true });
-                    await this.randomDelay(2000, 3000);
-                    break;
-                }
-            }
-            // Wait for full product details form (Título*, Descripción*, etc.) to settle
-            console.log('[Browser] Waiting for form fields to settle...');
+            await this.randomDelay(1200, 2000);
             const formDetector = page
                 .locator('input#title, input[name="title"], textarea#description')
                 .or(page.getByText('Revisa la información'))
                 .or(page.getByText('Detalles del producto'))
                 .first();
-            await formDetector.waitFor({ state: 'visible', timeout: 20000 }).catch(() => null);
-            await this.randomDelay(2000, 3000);
+            const preferredCatTerms = [product.subcategory, product.category]
+                .filter((v) => Boolean(v && v.trim() && v.toLowerCase() !== 'auto'));
+            for (let catAttempt = 1; catAttempt <= 3; catAttempt++) {
+                const formAlreadyVisible = await formDetector.isVisible().catch(() => false);
+                if (formAlreadyVisible) {
+                    console.log('[Browser] Details form is visible (attempt %d).', catAttempt);
+                    break;
+                }
+                console.log('[Browser] Category selection attempt %d of 3...', catAttempt);
+                // Open category dropdown if visible
+                const catDropdown = page
+                    .locator('walla-dropdown div[role="button"], walla-dropdown .walla-dropdown__inner-input, walla-dropdown')
+                    .first();
+                if (await catDropdown.isVisible({ timeout: 5000 }).catch(() => false)) {
+                    console.log('[Browser] Opening category dropdown...');
+                    await catDropdown.scrollIntoViewIfNeeded().catch(() => null);
+                    await catDropdown.click().catch(() => catDropdown.click({ force: true })).catch(() => null);
+                    await this.randomDelay(1000, 1800);
+                    // Only look at VISIBLE / OPEN dropdown items (never hidden closed dropdowns)
+                    const visibleItems = page.locator('walla-floating-area:not([class*="hidden"]) walla-dropdown-item, walla-dropdown-item:visible, [role="option"]:visible');
+                    const itemCount = await visibleItems.count().catch(() => 0);
+                    console.log('[Browser] Found %d visible items in category dropdown', itemCount);
+                    let selected = false;
+                    if (itemCount > 0) {
+                        let targetItem = visibleItems.first();
+                        for (const term of preferredCatTerms) {
+                            const matched = visibleItems
+                                .filter({ hasText: new RegExp(term.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&'), 'i') })
+                                .first();
+                            if (await matched.isVisible({ timeout: 400 }).catch(() => false)) {
+                                targetItem = matched;
+                                break;
+                            }
+                        }
+                        const firstText = ((await targetItem.getAttribute('aria-label').catch(() => '')) ||
+                            (await targetItem.textContent().catch(() => '')) ||
+                            '').trim().replace(/\s+/g, ' ');
+                        console.log('[Browser] Selecting category: "%s"', firstText);
+                        await targetItem.scrollIntoViewIfNeeded().catch(() => null);
+                        await targetItem.click().catch(() => targetItem.click({ force: true })).catch(() => null);
+                        await this.randomDelay(1000, 1800);
+                        selected = true;
+                        // Check if subcategories opened (dropdown remains open with visible subcategory items)
+                        const subcatItems = page.locator('walla-floating-area:not([class*="hidden"]) walla-dropdown-item, walla-dropdown-item:visible, [role="option"]:visible');
+                        const subcatCount = await subcatItems.count().catch(() => 0);
+                        console.log('[Browser] Visible subcategory items after first click: %d', subcatCount);
+                        if (subcatCount > 0) {
+                            let targetSubcat = subcatItems.first();
+                            for (const term of preferredCatTerms) {
+                                const matchedSub = subcatItems
+                                    .filter({ hasText: new RegExp(term.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&'), 'i') })
+                                    .first();
+                                if (await matchedSub.isVisible({ timeout: 400 }).catch(() => false)) {
+                                    targetSubcat = matchedSub;
+                                    break;
+                                }
+                            }
+                            const subcatText = ((await targetSubcat.getAttribute('aria-label').catch(() => '')) ||
+                                (await targetSubcat.textContent().catch(() => '')) ||
+                                '').trim().replace(/\s+/g, ' ');
+                            console.log('[Browser] Selecting subcategory: "%s"', subcatText);
+                            await targetSubcat.scrollIntoViewIfNeeded().catch(() => null);
+                            await targetSubcat.click().catch(() => targetSubcat.click({ force: true })).catch(() => null);
+                            await this.randomDelay(1000, 1800);
+                        }
+                    }
+                    if (!selected) {
+                        const anyItem = page.locator('walla-dropdown-item:visible, [role="option"]:visible').first();
+                        if (await anyItem.isVisible({ timeout: 1500 }).catch(() => false)) {
+                            await anyItem.click({ force: true }).catch(() => null);
+                            await this.randomDelay(1000, 1500);
+                        }
+                    }
+                }
+                else {
+                    // Fallback: check if suggested category cards/buttons exist outside walla-dropdown
+                    const suggestedCatBtn = page
+                        .locator('[data-testid*="category" i] button, [class*="category" i] [role="button"], walla-list-item:visible')
+                        .first();
+                    if (await suggestedCatBtn.isVisible({ timeout: 1500 }).catch(() => false)) {
+                        console.log('[Browser] Clicking suggested category card/button...');
+                        await suggestedCatBtn.click().catch(() => suggestedCatBtn.click({ force: true })).catch(() => null);
+                        await this.randomDelay(1000, 1800);
+                    }
+                }
+                // Check if a "Continuar" button is present and enabled after category step
+                const continueButtons = page.getByRole('button', { name: /Continuar/i });
+                const countCatBtn = await continueButtons.count().catch(() => 0);
+                for (let i = countCatBtn - 1; i >= 0; i--) {
+                    const btn = continueButtons.nth(i);
+                    if (await btn.isVisible().catch(() => false) && await btn.isEnabled().catch(() => false)) {
+                        console.log('[Browser] Clicking Continuar after category (index %d)...', i);
+                        await btn.click({ force: true }).catch(() => null);
+                        await this.randomDelay(1500, 2500);
+                        break;
+                    }
+                }
+                // Wait briefly for details form; if not visible yet, retry category selection instead of waiting 20s
+                if (await formDetector.waitFor({ state: 'visible', timeout: 5000 }).then(() => true).catch(() => false)) {
+                    break;
+                }
+                console.warn('[Browser] Details form not visible yet after category attempt %d, retrying...', catAttempt);
+            }
+            // Final settle wait for full product details form (Título*, Descripción*, etc.)
+            await formDetector.waitFor({ state: 'visible', timeout: 8000 }).catch(() => null);
+            await this.randomDelay(1500, 2500);
             await this.acceptCookies(page);
             await this.dismissPopups(page);
             await this.setupErrorObserver(page);
@@ -1455,31 +1770,39 @@ class BrowserService {
                 .or(page.locator('text="Título*", text="Title*"').locator('xpath=ancestor::walla-text-input//input | ..//input'))
                 .first();
             if (await titleInput.isVisible({ timeout: 5000 }).catch(() => false)) {
-                await titleInput.scrollIntoViewIfNeeded();
-                await titleInput.click({ force: true });
-                await titleInput.press('Control+A');
-                await titleInput.press('Backspace');
-                console.log('[Browser] Filling title: %s', product.title);
-                await titleInput.fill(product.title.slice(0, 50));
-                await this.randomDelay(400, 800);
+                const existingTitle = (await titleInput.inputValue().catch(() => '')).trim();
+                if (existingTitle) {
+                    console.log('[Browser] Title already auto-filled by Wallapop (%s), keeping it.', existingTitle);
+                }
+                else {
+                    await titleInput.scrollIntoViewIfNeeded();
+                    await titleInput.click({ force: true });
+                    console.log('[Browser] Filling title: %s', product.title);
+                    await titleInput.fill(product.title.slice(0, 50));
+                    await this.randomDelay(400, 800);
+                }
             }
             else {
                 console.warn('[Browser] Title input not found on page');
             }
             // ── Step 6: Description (Descripción*) ──────────────────────────────
-            // User instruction: "в description тоже"
+            // Keep auto-filled description from Wallapop if present; only fill when empty
             const descInput = page
                 .locator('textarea#description, textarea[name="description"], textarea[placeholder*="descripción" i], textarea[placeholder*="description" i]')
                 .or(page.locator('text="Descripción*", text="Description*"').locator('xpath=ancestor::walla-text-input//textarea | ..//textarea'))
                 .first();
             if (await descInput.isVisible({ timeout: 5000 }).catch(() => false)) {
-                await descInput.scrollIntoViewIfNeeded();
-                await descInput.click({ force: true });
-                await descInput.press('Control+A');
-                await descInput.press('Backspace');
-                console.log('[Browser] Filling description: %s...', product.description.slice(0, 40));
-                await descInput.fill(product.description.slice(0, 640));
-                await this.randomDelay(400, 800);
+                const existingDesc = (await descInput.inputValue().catch(() => '')).trim();
+                if (existingDesc) {
+                    console.log('[Browser] Description already auto-filled by Wallapop (%d chars), keeping it.', existingDesc.length);
+                }
+                else {
+                    await descInput.scrollIntoViewIfNeeded();
+                    await descInput.click({ force: true });
+                    console.log('[Browser] Filling description: %s...', product.description.slice(0, 40));
+                    await descInput.fill(product.description.slice(0, 640));
+                    await this.randomDelay(400, 800);
+                }
             }
             else {
                 console.warn('[Browser] Description textarea not found on page');
@@ -1492,7 +1815,8 @@ class BrowserService {
             // Method 1: Target specifically via labels and localized field containers (excluding type="search")
             try {
                 const priceInputLocator = page
-                    .getByLabel(/^Precio/i)
+                    .locator('input#price_amount, input[name="price_amount"]')
+                    .or(page.getByLabel(/^Precio/i))
                     .or(page.locator('label:has-text("Precio") ~ input, label:has-text("Precio") input'))
                     .or(page.locator('[class*="price" i] input:not([type="search"]), [id*="price" i] input:not([type="search"])'))
                     .or(page
@@ -1771,44 +2095,13 @@ class BrowserService {
             await this.randomDelay(800, 1500);
             // Ensure "Estándar" (#delivery) remains selected before clicking Publicar
             await this.selectEstandarShipping(page);
-            // Pre-publish validation check: Ensure Estado is selected before publishing
-            const estadoNeedsFix = await page.evaluate(() => {
-                function queryAllDeep(selector, root = document) {
-                    let results = Array.from(root.querySelectorAll(selector));
-                    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-                    while (walker.nextNode()) {
-                        const node = walker.currentNode;
-                        if (node.shadowRoot) {
-                            results = results.concat(queryAllDeep(selector, node.shadowRoot));
-                        }
-                    }
-                    return results;
-                }
-                const dropdowns = queryAllDeep('walla-dropdown, tsl-dropdown, walla-select, div[class*="dropdown" i]');
-                for (const d of dropdowns) {
-                    const txt = (d.textContent || '').trim();
-                    const lbl = (d.getAttribute('label') || '').toLowerCase();
-                    const id = (d.getAttribute('id') || '').toLowerCase();
-                    const name = (d.getAttribute('name') || '').toLowerCase();
-                    if (lbl.includes('estado') ||
-                        id.includes('estado') ||
-                        id.includes('condition') ||
-                        name.includes('estado') ||
-                        name.includes('condition') ||
-                        (/\bestado\b/i.test(txt) && !txt.includes('marca') && !txt.includes('color') && !txt.includes('categoría'))) {
-                        const valEl = d.querySelector('.walla-dropdown__inner-input, [class*="value" i], [class*="selected" i], [role="button"]');
-                        const valText = (valEl?.textContent || txt).trim().toLowerCase();
-                        const allKnown = ['nuevo', 'como nuevo', 'en buen estado', 'buen estado', 'aceptable', 'lo ha dado todo', 'para piezas'];
-                        if (!allKnown.some(k => valText.includes(k))) {
-                            return true; // Missing or empty!
-                        }
-                    }
-                }
-                return false;
-            }).catch(() => false);
-            if (estadoNeedsFix) {
-                console.warn('[Browser] [Pre-publish Check] Estado appears unselected! Re-running selectCondition...');
-                await this.selectCondition(page, product.condition);
+            // Pre-publish validation check: Ensure ALL required fields are filled and none are empty
+            for (let pass = 1; pass <= 2; pass++) {
+                const fixed = await this.ensureRequiredFieldsFilled(page, product);
+                if (fixed.length === 0)
+                    break;
+                console.log('[Browser] [Pre-publish Check] Pass %d fixed fields: %s', pass, fixed.join(', '));
+                await this.randomDelay(400, 800);
             }
             // ── Step 8: Final Publish Button ──────────────────────────────────────
             await this.randomDelay(1000, 2000);
@@ -1816,13 +2109,20 @@ class BrowserService {
                 .getByRole('button', { name: /^Publicar$/i })
                 .or(page.locator('button:has-text("Publicar")'))
                 .last();
-            let clicked = false;
-            if (await publishBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
-                await publishBtn.scrollIntoViewIfNeeded();
+            const clickPublish = async () => {
+                if (!(await publishBtn.isVisible({ timeout: 5000 }).catch(() => false)))
+                    return false;
+                // Clear any stale non-fatal errors from earlier steps (e.g. suggestions/drafts) before publishing
+                lastNetworkError = null;
+                await page.evaluate(() => {
+                    window.__capturedPopups = [];
+                }).catch(() => null);
+                await publishBtn.scrollIntoViewIfNeeded().catch(() => null);
                 console.log('[Browser] Clicking final Publicar button...');
                 await publishBtn.click({ force: true });
-                clicked = true;
-            }
+                return true;
+            };
+            const clicked = await clickPublish();
             if (!clicked) {
                 const popupErr = await this.getRedPopupOrErrorText(page);
                 await this.screenshot(`publish-no-submit-${product.id}`);
@@ -1830,15 +2130,25 @@ class BrowserService {
             }
             // ── Wait for confirmation or red popup error ─────────────────────────
             console.log('[Browser] Waiting for publication confirmation or error popup...');
-            const pollStart = Date.now();
+            let pollStart = Date.now();
             const maxWaitMs = 30000;
             let finalError = null;
+            let retriedAfterValidation = false;
             while (Date.now() - pollStart < maxWaitMs) {
                 await page.waitForTimeout(600);
                 // 1. Check if a real red popup / toast or validation error appeared (not "Cargando...", bulky promo or "NUEVO" badge)
                 const errorPopup = await this.getRedPopupOrErrorText(page);
                 if (errorPopup &&
                     !/cargando|loading|subiendo|guardando|espera|procesando|productos voluminosos|servicio de env[ií]o|incluye recogida|el coste del servicio|ni lo notar[aá]s|\bnuevo\b|\bnew\b/i.test(errorPopup)) {
+                    if (!retriedAfterValidation && /obligatorio|requerido|falta|completa|campo/i.test(errorPopup)) {
+                        retriedAfterValidation = true;
+                        console.warn('[Browser] Validation error after Publicar ("%s"). Re-checking required fields and retrying...', errorPopup);
+                        const fixed = await this.ensureRequiredFieldsFilled(page, product);
+                        if (fixed.length > 0 || (await clickPublish())) {
+                            pollStart = Date.now();
+                            continue;
+                        }
+                    }
                     console.warn('[Browser] Detected error popup: "%s"', errorPopup);
                     finalError = errorPopup;
                     await page.waitForTimeout(800);
@@ -1861,7 +2171,8 @@ class BrowserService {
                 }
                 // 3. Check for success indicators
                 const successEl = page
-                    .locator('[data-testid="success-message"], [class*="success"], .toast-success, text="¡Enhorabuena!", text="Tu anuncio ha sido publicado", text="anuncio publicado", text="has publicado"')
+                    .locator('[data-testid="success-message"], [class*="success"], .toast-success')
+                    .or(page.getByText(/¡Enhorabuena!|Tu anuncio ha sido publicado|anuncio publicado|has publicado|¡Listo!|Ya est[aá] en venta|Tu producto ya est[aá]|Ver anuncio|Subir otro/i))
                     .first();
                 if (await successEl.isVisible().catch(() => false)) {
                     const match = currentUrl.match(/\/(\d{5,})/);
