@@ -1661,9 +1661,12 @@ class BrowserService {
                     break;
                 }
                 console.log('[Browser] Category selection attempt %d of 3...', catAttempt);
-                // Open category dropdown if visible
+                // Target specifically the "Categoría y subcategoría" dropdown
                 const catDropdown = page
-                    .locator('walla-dropdown .walla-dropdown__inner-input[role="button"], walla-dropdown div[role="button"], walla-dropdown .walla-dropdown__inner-input, walla-dropdown')
+                    .locator('walla-dropdown:has-text("Categoría"), walla-dropdown[aria-label*="Categoría" i], walla-dropdown[data-testid*="category" i]')
+                    .locator('.walla-dropdown__inner-input[role="button"], div[role="button"], .walla-dropdown__inner-input')
+                    .or(page.getByText(/Categoría y subcategoría/i))
+                    .or(page.locator('walla-dropdown .walla-dropdown__inner-input[role="button"], walla-dropdown div[role="button"]'))
                     .first();
                 const clickFirstCategoryItemViaDeepDom = async () => {
                     return await page.evaluate(() => {
@@ -1678,14 +1681,16 @@ class BrowserService {
                             }
                             return results;
                         }
-                        // Prefer items inside an open floating area first, then any visible dropdown-item / list-item
+                        // Prefer items inside an open floating area first
                         const openAreas = queryAllDeep('walla-floating-area:not(.walla-floating-area__wrapper--hidden):not([class*="hidden"])');
                         let candidates = [];
                         for (const area of openAreas) {
                             candidates.push(...queryAllDeep('walla-dropdown-item:not([aria-disabled="true"]), [role="option"]:not([aria-disabled="true"]), walla-list-item.sc-walla-dropdown-item', area));
                         }
                         if (candidates.length === 0) {
-                            const allItems = queryAllDeep('walla-dropdown-item:not([aria-disabled="true"]), [role="option"]:not([aria-disabled="true"]), walla-list-item.sc-walla-dropdown-item, walla-list-item[role="listitem"]');
+                            const catDd = queryAllDeep('walla-dropdown').find((d) => /categor[ií]a/i.test((d.textContent || '') + ' ' + (d.getAttribute('aria-label') || '')));
+                            const root = catDd || document;
+                            const allItems = queryAllDeep('walla-dropdown-item:not([aria-disabled="true"]), [role="option"]:not([aria-disabled="true"]), walla-list-item.sc-walla-dropdown-item, walla-list-item[role="listitem"]', root);
                             candidates = allItems.filter((el) => {
                                 const floating = el.closest('walla-floating-area');
                                 if (floating && floating.className.includes('hidden'))
@@ -1717,21 +1722,42 @@ class BrowserService {
                     }).catch(() => false);
                 };
                 if (await catDropdown.isVisible({ timeout: 5000 }).catch(() => false)) {
-                    console.log('[Browser] Opening category dropdown...');
-                    await catDropdown.scrollIntoViewIfNeeded().catch(() => null);
-                    await catDropdown.click({ force: true }).catch(() => null);
-                    await this.randomDelay(800, 1400);
-                    // Ensure dropdown actually opened (DOM click fallback if still closed)
+                    console.log('[Browser] Opening category dropdown via keyboard focus + Enter...');
+                    await catDropdown.evaluate((el) => el.scrollIntoView({ block: 'center' })).catch(() => null);
+                    await catDropdown.focus().catch(() => null);
+                    await this.randomDelay(200, 400);
+                    await page.keyboard.press('Enter').catch(() => null);
+                    await this.randomDelay(600, 1000);
+                    // If still closed, try Space or mouse click
+                    const isOpenAfterKey = await page.evaluate(() => {
+                        const dropdowns = Array.from(document.querySelectorAll('walla-dropdown'));
+                        const dd = dropdowns.find((d) => /categor[ií]a/i.test((d.textContent || '') + ' ' + (d.getAttribute('aria-label') || ''))) || dropdowns[0];
+                        const area = dd?.querySelector('walla-floating-area');
+                        return Boolean(area && !area.className.includes('hidden'));
+                    }).catch(() => false);
+                    if (!isOpenAfterKey) {
+                        await page.keyboard.press('Space').catch(() => null);
+                        await this.randomDelay(500, 900);
+                        const box = await catDropdown.boundingBox().catch(() => null);
+                        if (box) {
+                            await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+                        }
+                        else {
+                            await catDropdown.click({ force: true }).catch(() => null);
+                        }
+                        await this.randomDelay(700, 1200);
+                    }
+                    // Final DOM check to ensure the Categoría dropdown actually opened
                     await page.evaluate(() => {
-                        const dd = document.querySelector('walla-dropdown');
+                        const dropdowns = Array.from(document.querySelectorAll('walla-dropdown'));
+                        const dd = dropdowns.find((d) => /categor[ií]a/i.test((d.textContent || '') + ' ' + (d.getAttribute('aria-label') || ''))) || dropdowns[0];
                         const area = dd?.querySelector('walla-floating-area');
                         if (dd && (!area || area.className.includes('hidden'))) {
                             const btn = dd.querySelector('.walla-dropdown__inner-input[role="button"], div[role="button"], .walla-dropdown__inner-input') || dd;
                             btn.scrollIntoView({ block: 'center' });
+                            btn.focus();
                             btn.click();
-                            btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-                            btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
-                            btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                            btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
                         }
                     }).catch(() => null);
                     await this.randomDelay(600, 1000);
@@ -1747,6 +1773,10 @@ class BrowserService {
                             '').trim().replace(/\s+/g, ' ');
                         console.log('[Browser] Selecting first suggested category: "%s"', firstText);
                         await targetItem.scrollIntoViewIfNeeded().catch(() => null);
+                        await targetItem.focus().catch(() => null);
+                        await page.keyboard.press('Enter').catch(() => null);
+                        await this.randomDelay(300, 500);
+                        // If dropdown still has same items, also click
                         await targetItem.click({ force: true }).catch(() => null);
                         const innerListItem = targetItem.locator('walla-list-item').first();
                         if (await innerListItem.count().catch(() => 0)) {
@@ -1765,6 +1795,9 @@ class BrowserService {
                                 '').trim().replace(/\s+/g, ' ');
                             console.log('[Browser] Selecting first subcategory: "%s"', subcatText);
                             await targetSubcat.scrollIntoViewIfNeeded().catch(() => null);
+                            await targetSubcat.focus().catch(() => null);
+                            await page.keyboard.press('Enter').catch(() => null);
+                            await this.randomDelay(300, 500);
                             await targetSubcat.click({ force: true }).catch(() => null);
                             const innerSubListItem = targetSubcat.locator('walla-list-item').first();
                             if (await innerSubListItem.count().catch(() => 0)) {
