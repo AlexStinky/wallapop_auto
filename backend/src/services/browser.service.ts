@@ -1808,8 +1808,11 @@ class BrowserService {
           await catDropdown.click({ force: true });
           await this.randomDelay(1500, 2500);
 
-          // Get suggested items
-          const items = page.locator('walla-dropdown-item, [role="option"]');
+          // Get suggested items (preferring the category listbox with UploadCategoriesSelector__title)
+          const catListbox = page.locator('div[role="listbox"]:has(.UploadCategoriesSelector__title)');
+          const items = (await catListbox.count().catch(() => 0)) > 0
+            ? catListbox.locator('walla-dropdown-item:not([aria-disabled="true"])')
+            : page.locator('walla-dropdown-item, [role="option"]');
           const itemCount = await items.count().catch(() => 0);
           console.log('[Browser] Found %d items in category dropdown', itemCount);
 
@@ -1817,7 +1820,11 @@ class BrowserService {
           if (itemCount > 0) {
             // Click the first suggested category
             const firstItem = items.first();
-            const firstText = (await firstItem.textContent().catch(() => ''))?.trim().replace(/\s+/g, ' ');
+            const firstText = (
+              (await firstItem.getAttribute('aria-label').catch(() => '')) ||
+              (await firstItem.textContent().catch(() => '')) ||
+              ''
+            ).trim().replace(/\s+/g, ' ');
             console.log('[Browser] Selecting suggested category: "%s"', firstText);
             await firstItem.scrollIntoViewIfNeeded();
             await firstItem.click({ force: true });
@@ -1825,13 +1832,19 @@ class BrowserService {
             selected = true;
 
             // Check if subcategories opened (dropdown remains open with subcategory items)
-            const subcatItems = page.locator('walla-dropdown-item, [role="option"]');
+            const subcatItems = (await catListbox.count().catch(() => 0)) > 0
+              ? page.locator('walla-floating-area:not([class*="hidden"]) div[role="listbox"]:has(.UploadCategoriesSelector__title) walla-dropdown-item:not([aria-disabled="true"])')
+              : page.locator('walla-floating-area:not([class*="hidden"]) walla-dropdown-item, walla-dropdown-item:visible, [role="option"]:visible');
             const subcatCount = await subcatItems.count().catch(() => 0);
             console.log('[Browser] Subcategory items count after first click: %d', subcatCount);
 
             if (subcatCount > 0) {
               const firstSubcat = subcatItems.first();
-              const subcatText = (await firstSubcat.textContent().catch(() => ''))?.trim().replace(/\s+/g, ' ');
+              const subcatText = (
+                (await firstSubcat.getAttribute('aria-label').catch(() => '')) ||
+                (await firstSubcat.textContent().catch(() => '')) ||
+                ''
+              ).trim().replace(/\s+/g, ' ');
               console.log('[Browser] Selecting subcategory: "%s"', subcatText);
               await firstSubcat.scrollIntoViewIfNeeded();
               await firstSubcat.click({ force: true });
