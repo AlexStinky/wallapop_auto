@@ -1784,240 +1784,94 @@ class BrowserService {
 
       // ── Step 4: Category & Subcategory selection ─────────────────────────
       console.log('[Browser] Checking Step 4: Category & Subcategory...');
-      await this.randomDelay(1200, 2000);
+      await this.randomDelay(1500, 2500);
 
+      // Check if Wallapop already auto-selected a category and displayed details
+      const formAlreadyVisible = await page
+        .locator('input#title, input[name="title"], textarea#description')
+        .or(page.getByText('Revisa la información'))
+        .first()
+        .isVisible()
+        .catch(() => false);
+
+      if (formAlreadyVisible) {
+        console.log('[Browser] Category was auto-selected by Wallapop. Details form is already visible.');
+      } else {
+        // Open category dropdown
+        const catDropdown = page
+          .locator('walla-dropdown div[role="button"], walla-dropdown .walla-dropdown__inner-input, walla-dropdown')
+          .first();
+
+        if (await catDropdown.isVisible({ timeout: 8000 }).catch(() => false)) {
+          console.log('[Browser] Opening category dropdown...');
+          await catDropdown.scrollIntoViewIfNeeded();
+          await catDropdown.click({ force: true });
+          await this.randomDelay(1500, 2500);
+
+          // Get suggested items
+          const items = page.locator('walla-dropdown-item, [role="option"]');
+          const itemCount = await items.count().catch(() => 0);
+          console.log('[Browser] Found %d items in category dropdown', itemCount);
+
+          let selected = false;
+          if (itemCount > 0) {
+            // Click the first suggested category
+            const firstItem = items.first();
+            const firstText = (await firstItem.textContent().catch(() => ''))?.trim().replace(/\s+/g, ' ');
+            console.log('[Browser] Selecting suggested category: "%s"', firstText);
+            await firstItem.scrollIntoViewIfNeeded();
+            await firstItem.click({ force: true });
+            await this.randomDelay(1500, 2500);
+            selected = true;
+
+            // Check if subcategories opened (dropdown remains open with subcategory items)
+            const subcatItems = page.locator('walla-dropdown-item, [role="option"]');
+            const subcatCount = await subcatItems.count().catch(() => 0);
+            console.log('[Browser] Subcategory items count after first click: %d', subcatCount);
+
+            if (subcatCount > 0) {
+              const firstSubcat = subcatItems.first();
+              const subcatText = (await firstSubcat.textContent().catch(() => ''))?.trim().replace(/\s+/g, ' ');
+              console.log('[Browser] Selecting subcategory: "%s"', subcatText);
+              await firstSubcat.scrollIntoViewIfNeeded();
+              await firstSubcat.click({ force: true });
+              await this.randomDelay(1500, 2500);
+            }
+          }
+
+          if (!selected) {
+            // Fallback: pick any category item
+            const anyItem = page.locator('walla-dropdown-item, [role="option"], div[role="button"]').first();
+            if (await anyItem.isVisible({ timeout: 2500 }).catch(() => false)) {
+              await anyItem.click({ force: true });
+              await this.randomDelay(1000, 2000);
+            }
+          }
+        }
+      }
+
+      // Check if a "Continuar" button is present and enabled after category step
+      const continueButtons = page.getByRole('button', { name: /Continuar/i });
+      const countCatBtn = await continueButtons.count().catch(() => 0);
+      for (let i = countCatBtn - 1; i >= 0; i--) {
+        const btn = continueButtons.nth(i);
+        if (await btn.isVisible().catch(() => false) && await btn.isEnabled().catch(() => false)) {
+          console.log('[Browser] Clicking Continuar after category (index %d)...', i);
+          await btn.click({ force: true });
+          await this.randomDelay(2000, 3000);
+          break;
+        }
+      }
+
+      // Wait for full product details form (Título*, Descripción*, etc.) to settle
+      console.log('[Browser] Waiting for form fields to settle...');
       const formDetector = page
         .locator('input#title, input[name="title"], textarea#description')
         .or(page.getByText('Revisa la información'))
         .or(page.getByText('Detalles del producto'))
         .first();
-
-      for (let catAttempt = 1; catAttempt <= 3; catAttempt++) {
-        const formAlreadyVisible = await formDetector.isVisible().catch(() => false);
-        if (formAlreadyVisible) {
-          console.log('[Browser] Details form is visible (attempt %d).', catAttempt);
-          break;
-        }
-
-        console.log('[Browser] Category selection attempt %d of 3...', catAttempt);
-
-        // Target specifically the "Categoría y subcategoría" dropdown
-        const catDropdown = page
-          .locator('walla-dropdown:has-text("Categoría"), walla-dropdown[aria-label*="Categoría" i], walla-dropdown[data-testid*="category" i]')
-          .locator('.walla-dropdown__inner-input[role="button"], div[role="button"], .walla-dropdown__inner-input')
-          .or(page.getByText(/Categoría y subcategoría/i))
-          .or(page.locator('walla-dropdown .walla-dropdown__inner-input[role="button"], walla-dropdown div[role="button"]'))
-          .first();
-
-        const clickFirstCategoryItemViaDeepDom = async (): Promise<boolean> => {
-          return await page.evaluate(() => {
-            function queryAllDeep(selector: string, root: Document | Element | ShadowRoot = document): Element[] {
-              let results = Array.from(root.querySelectorAll(selector));
-              const walker = document.createTreeWalker(root as Node, NodeFilter.SHOW_ELEMENT);
-              while (walker.nextNode()) {
-                const node = walker.currentNode as Element;
-                if (node.shadowRoot) {
-                  results = results.concat(queryAllDeep(selector, node.shadowRoot));
-                }
-              }
-              return results;
-            }
-
-            // Prefer items inside an open floating area first
-            const openAreas = queryAllDeep('walla-floating-area:not(.walla-floating-area__wrapper--hidden):not([class*="hidden"])');
-            let candidates: HTMLElement[] = [];
-            for (const area of openAreas) {
-              candidates.push(
-                ...(queryAllDeep('walla-dropdown-item:not([aria-disabled="true"]), [role="option"]:not([aria-disabled="true"]), walla-list-item.sc-walla-dropdown-item', area) as HTMLElement[])
-              );
-            }
-
-            if (candidates.length === 0) {
-              const catDd = (queryAllDeep('walla-dropdown') as HTMLElement[]).find((d) =>
-                /categor[ií]a/i.test((d.textContent || '') + ' ' + (d.getAttribute('aria-label') || ''))
-              );
-              const root: Document | Element = catDd || document;
-              const allItems = queryAllDeep('walla-dropdown-item:not([aria-disabled="true"]), [role="option"]:not([aria-disabled="true"]), walla-list-item.sc-walla-dropdown-item, walla-list-item[role="listitem"]', root) as HTMLElement[];
-              candidates = allItems.filter((el) => {
-                const floating = el.closest('walla-floating-area');
-                if (floating && floating.className.includes('hidden')) return false;
-                const rect = el.getBoundingClientRect();
-                return rect.width > 0 || rect.height > 0 || el.offsetParent !== null;
-              });
-              if (candidates.length === 0) {
-                candidates = allItems;
-              }
-            }
-
-            if (candidates.length === 0) return false;
-
-            const target = candidates[0];
-            target.scrollIntoView({ block: 'center' });
-            target.click();
-            target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-
-            const innerListItem = target.querySelector('walla-list-item, .sc-walla-dropdown-item') as HTMLElement | null;
-            if (innerListItem) {
-              innerListItem.click();
-              innerListItem.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-            }
-            const parentItem = target.closest('walla-dropdown-item') as HTMLElement | null;
-            if (parentItem && parentItem !== target) {
-              parentItem.click();
-              parentItem.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-            }
-            return true;
-          }).catch(() => false);
-        };
-
-        if (await catDropdown.isVisible({ timeout: 5000 }).catch(() => false)) {
-          console.log('[Browser] Opening category dropdown via keyboard focus + Enter...');
-          await catDropdown.evaluate((el) => el.scrollIntoView({ block: 'center' })).catch(() => null);
-          await catDropdown.focus().catch(() => null);
-          await this.randomDelay(200, 400);
-          await page.keyboard.press('Enter').catch(() => null);
-          await this.randomDelay(600, 1000);
-
-          // If still closed, try Space or mouse click
-          const isOpenAfterKey = await page.evaluate(() => {
-            const dropdowns = Array.from(document.querySelectorAll('walla-dropdown')) as HTMLElement[];
-            const dd = dropdowns.find((d) => /categor[ií]a/i.test((d.textContent || '') + ' ' + (d.getAttribute('aria-label') || ''))) || dropdowns[0];
-            const area = dd?.querySelector('walla-floating-area');
-            return Boolean(area && !area.className.includes('hidden'));
-          }).catch(() => false);
-
-          if (!isOpenAfterKey) {
-            await page.keyboard.press('Space').catch(() => null);
-            await this.randomDelay(500, 900);
-
-            const box = await catDropdown.boundingBox().catch(() => null);
-            if (box) {
-              await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-            } else {
-              await catDropdown.click({ force: true }).catch(() => null);
-            }
-            await this.randomDelay(700, 1200);
-          }
-
-          // Final DOM check to ensure the Categoría dropdown actually opened
-          await page.evaluate(() => {
-            const dropdowns = Array.from(document.querySelectorAll('walla-dropdown')) as HTMLElement[];
-            const dd = dropdowns.find((d) => /categor[ií]a/i.test((d.textContent || '') + ' ' + (d.getAttribute('aria-label') || ''))) || dropdowns[0];
-            const area = dd?.querySelector('walla-floating-area');
-            if (dd && (!area || area.className.includes('hidden'))) {
-              const btn = (dd.querySelector('.walla-dropdown__inner-input[role="button"], div[role="button"], .walla-dropdown__inner-input') as HTMLElement) || dd;
-              btn.scrollIntoView({ block: 'center' });
-              btn.focus();
-              btn.click();
-              btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-            }
-          }).catch(() => null);
-          await this.randomDelay(600, 1000);
-
-          // Always select the FIRST suggested category
-          const visibleItems = page.locator(
-            'walla-floating-area:not([class*="hidden"]) walla-dropdown-item, walla-floating-area:not([class*="hidden"]) walla-list-item.sc-walla-dropdown-item, walla-dropdown-item:visible, [role="option"]:visible'
-          );
-          const itemCount = await visibleItems.count().catch(() => 0);
-          console.log('[Browser] Found %d visible items in category dropdown', itemCount);
-
-          let selected = false;
-          if (itemCount > 0) {
-            const targetItem = visibleItems.first();
-            const firstText = (
-              (await targetItem.getAttribute('aria-label').catch(() => '')) ||
-              (await targetItem.textContent().catch(() => '')) ||
-              ''
-            ).trim().replace(/\s+/g, ' ');
-            console.log('[Browser] Selecting first suggested category: "%s"', firstText);
-            await targetItem.scrollIntoViewIfNeeded().catch(() => null);
-            await targetItem.focus().catch(() => null);
-            await page.keyboard.press('Enter').catch(() => null);
-            await this.randomDelay(300, 500);
-            // If dropdown still has same items, also click
-            await targetItem.click({ force: true }).catch(() => null);
-            const innerListItem = targetItem.locator('walla-list-item').first();
-            if (await innerListItem.count().catch(() => 0)) {
-              await innerListItem.click({ force: true }).catch(() => null);
-            }
-            await this.randomDelay(1000, 1800);
-            selected = true;
-
-            // Check if subcategories opened (dropdown remains open with visible subcategory items)
-            const subcatItems = page.locator(
-              'walla-floating-area:not([class*="hidden"]) walla-dropdown-item, walla-floating-area:not([class*="hidden"]) walla-list-item.sc-walla-dropdown-item, walla-dropdown-item:visible, [role="option"]:visible'
-            );
-            const subcatCount = await subcatItems.count().catch(() => 0);
-            console.log('[Browser] Visible subcategory items after first click: %d', subcatCount);
-
-            if (subcatCount > 0) {
-              const targetSubcat = subcatItems.first();
-              const subcatText = (
-                (await targetSubcat.getAttribute('aria-label').catch(() => '')) ||
-                (await targetSubcat.textContent().catch(() => '')) ||
-                ''
-              ).trim().replace(/\s+/g, ' ');
-              console.log('[Browser] Selecting first subcategory: "%s"', subcatText);
-              await targetSubcat.scrollIntoViewIfNeeded().catch(() => null);
-              await targetSubcat.focus().catch(() => null);
-              await page.keyboard.press('Enter').catch(() => null);
-              await this.randomDelay(300, 500);
-              await targetSubcat.click({ force: true }).catch(() => null);
-              const innerSubListItem = targetSubcat.locator('walla-list-item').first();
-              if (await innerSubListItem.count().catch(() => 0)) {
-                await innerSubListItem.click({ force: true }).catch(() => null);
-              }
-              await this.randomDelay(1000, 1800);
-            }
-          }
-
-          if (!selected) {
-            console.log('[Browser] Playwright locator saw 0 category items, trying deep DOM click...');
-            selected = await clickFirstCategoryItemViaDeepDom();
-            if (selected) {
-              await this.randomDelay(1000, 1800);
-              // Also try selecting first subcategory via deep DOM if dropdown stayed open
-              await clickFirstCategoryItemViaDeepDom();
-              await this.randomDelay(800, 1400);
-            }
-          }
-        } else {
-          // Fallback: check if suggested category cards/buttons/walla-list-item exist outside walla-dropdown
-          const suggestedCatBtn = page
-            .locator('[data-testid*="category" i] button, [class*="category" i] [role="button"], walla-list-item.sc-walla-dropdown-item, walla-list-item:visible')
-            .first();
-          if (await suggestedCatBtn.isVisible({ timeout: 1500 }).catch(() => false)) {
-            console.log('[Browser] Clicking first suggested category card/button...');
-            await suggestedCatBtn.click({ force: true }).catch(() => null);
-            await this.randomDelay(1000, 1800);
-          } else {
-            await clickFirstCategoryItemViaDeepDom();
-          }
-        }
-
-        // Check if a "Continuar" button is present and enabled after category step
-        const continueButtons = page.getByRole('button', { name: /Continuar/i });
-        const countCatBtn = await continueButtons.count().catch(() => 0);
-        for (let i = countCatBtn - 1; i >= 0; i--) {
-          const btn = continueButtons.nth(i);
-          if (await btn.isVisible().catch(() => false) && await btn.isEnabled().catch(() => false)) {
-            console.log('[Browser] Clicking Continuar after category (index %d)...', i);
-            await btn.click({ force: true }).catch(() => null);
-            await this.randomDelay(1500, 2500);
-            break;
-          }
-        }
-
-        // Wait briefly for details form; if not visible yet, retry category selection instead of waiting 20s
-        if (await formDetector.waitFor({ state: 'visible', timeout: 5000 }).then(() => true).catch(() => false)) {
-          break;
-        }
-        console.warn('[Browser] Details form not visible yet after category attempt %d, retrying...', catAttempt);
-      }
-
-      // Final settle wait for full product details form (Título*, Descripción*, etc.)
-      await formDetector.waitFor({ state: 'visible', timeout: 8000 }).catch(() => null);
-      await this.randomDelay(1500, 2500);
+      await formDetector.waitFor({ state: 'visible', timeout: 20000 }).catch(() => null);
+      await this.randomDelay(2000, 3000);
       await this.acceptCookies(page);
       await this.dismissPopups(page);
       await this.setupErrorObserver(page);
