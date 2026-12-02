@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import { ArrowLeft, Edit, Send, Trash2, ExternalLink, AlertCircle, ChevronLeft, ChevronRight, RotateCcw, Clock } from 'lucide-react';
-import { getApiErrorMessage, Product, getProduct, deleteProduct, getImageUrl, addProductToQueue } from '@/lib/api';
+import { getApiErrorMessage, Product, getProduct, deleteProduct, getImageUrl, addProductToQueue, getWallapopListingUrl } from '@/lib/api';
 import { StatusBadge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -139,6 +139,7 @@ export default function ProductDetailPage() {
   if (!product) return null;
 
   const images = product.images ?? [];
+  const wallapopListing = getWallapopListingUrl(product);
 
   return (
     <div className="flex flex-col gap-0 bg-[#F8F9FA]">
@@ -153,7 +154,12 @@ export default function ProductDetailPage() {
         <h1 className="flex-1 truncate px-2 text-base font-semibold text-gray-900">
           {product.title}
         </h1>
-        <StatusBadge status={product.status} />
+        <div className="flex shrink-0 flex-col items-end gap-1">
+          <StatusBadge status={product.status} />
+          {product.wallapopStatus === 'published' && product.status !== 'published' && (
+            <StatusBadge status="published" platform="Wallapop" />
+          )}
+        </div>
       </div>
 
       {/* Image carousel */}
@@ -304,9 +310,9 @@ export default function ProductDetailPage() {
         )}
 
         {/* Wallapop link */}
-        {product.status === 'published' && product.wallapopId && (
+        {wallapopListing && (
           <a
-            href={`https://es.wallapop.com/item/${product.wallapopId}`}
+            href={wallapopListing}
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center justify-center gap-2 rounded-xl bg-[#00C9A7]/10 py-3 text-sm font-medium text-[#00C9A7] hover:bg-[#00C9A7]/20"
@@ -315,7 +321,6 @@ export default function ProductDetailPage() {
             Відкрити оголошення на Wallapop
           </a>
         )}
-
         {/* Action buttons */}
         <div className="flex flex-col gap-2.5">
           <div className="flex gap-2">

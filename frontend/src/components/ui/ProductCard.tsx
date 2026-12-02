@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { Edit, Trash2, Send, ImageIcon, ExternalLink, RotateCcw, Clock } from 'lucide-react';
-import { Product, getImageUrl } from '@/lib/api';
+import { Product, getImageUrl, getWallapopListingUrl } from '@/lib/api';
 import { formatDate, cn } from '@/lib/utils';
 import { StatusBadge } from './Badge';
 import { Button } from './Button';
@@ -21,6 +21,7 @@ export function ProductCard({ product, onPublish, onAddToQueue, onDelete, loadin
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const thumbnail = product.images?.[0];
+  const wallapopListing = getWallapopListingUrl(product);
 
   return (
     <Card padded={false} className="overflow-hidden">
@@ -52,8 +53,11 @@ export function ProductCard({ product, onPublish, onAddToQueue, onDelete, loadin
               </h3>
             </Link>
             <p className="mt-0.5 text-base font-bold text-[#00C9A7]">€{product.price}</p>
-            <div className="mt-1 flex items-center gap-2">
+            <div className="mt-1 flex flex-wrap items-center gap-2">
               <StatusBadge status={product.status} />
+              {product.wallapopStatus === 'published' && product.status !== 'published' && (
+                <StatusBadge status="published" platform="Wallapop" />
+              )}
               {product.vintedStatus === 'in_queue' && product.status !== 'in_queue' && (
                 <span className="inline-flex items-center rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-blue-700">
                   Черга Vinted
@@ -82,9 +86,9 @@ export function ProductCard({ product, onPublish, onAddToQueue, onDelete, loadin
 
       {/* Platform links */}
       <div className="mx-3 mb-2 flex flex-wrap gap-3">
-        {product.wallapopId && (
+        {wallapopListing && (
           <a
-            href={product.wallapopUrl || `https://es.wallapop.com/item/${product.wallapopId}`}
+            href={wallapopListing}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 text-xs text-[#00C9A7] hover:underline"

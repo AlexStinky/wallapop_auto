@@ -40,6 +40,25 @@ const path = __importStar(require("path"));
 const uploads_1 = require("../uploads");
 const COOKIES_PATH = path.join(process.cwd(), '.session-cookies.json');
 const DESKTOP_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+const DROPDOWN_TRIGGER = '.walla-dropdown__inner-input, [aria-haspopup="listbox"], [role="button"], [role="combobox"]';
+const ENABLED_OPTION = ':is(walla-dropdown-item, [role="option"]):not([aria-disabled="true"], [disabled]):visible';
+const TITLE_INPUT = 'input#title, input[name="title"], input[placeholder*="Título" i], input[placeholder*="Title" i]';
+const PUBLICATION_SUCCESS = /tu anuncio (?:se ha publicado|ha sido publicado|est[aá] publicado)|^anuncio publicado[.!]?$|ya est[aá] en venta|tu producto ya est[aá] publicado/i;
+function publishedListing(url, base) {
+    let listing;
+    try {
+        listing = new URL(url, base);
+    }
+    catch {
+        return;
+    }
+    if (listing.protocol !== 'https:' || !/(^|\.)wallapop\.com$/i.test(listing.hostname))
+        return;
+    const slug = listing.pathname.match(/^\/(?:app\/)?(?:item|anuncio|i)\/([^/]+)\/?$/i)?.[1];
+    if (!slug || /^(?:new|edit|upload)$/i.test(slug))
+        return;
+    return { success: true, wallapopId: slug.match(/(?:^|-)(\d+)$/)?.[1], url: listing.href };
+}
 class BrowserService {
     constructor() {
         this.browser = null;
@@ -571,9 +590,8 @@ class BrowserService {
                             (/\bestado\b/i.test(txt) && !txt.includes('marca') && !txt.includes('color') && !txt.includes('categoría'))) {
                             // 1. Check hidden input or visible text input value (Stencil walla-dropdown stores value in <input>)
                             const hiddenInp = d.querySelector('input.walla-dropdown__inner-input__hidden-input, input#condition, input[name="condition"]');
-                            if (hiddenInp && hiddenInp.value && hiddenInp.value.trim() !== '') {
-                                return true;
-                            }
+                            if (hiddenInp)
+                                return Boolean(hiddenInp.value.trim());
                             const displayInp = d.querySelector('walla-text-input input, input:not([type="hidden"])');
                             if (displayInp && displayInp.value && displayInp.value.trim() !== '') {
                                 return true;
@@ -894,237 +912,231 @@ class BrowserService {
             return false;
         }
     }
-    /**
-     * Scans the Wallapop upload form for any required fields (marked with `*`, `required`,
-     * `aria-required="true"`, or `aria-invalid="true"`) that are still empty, and fills them.
-     * Returns the list of field labels/names that were found empty and attempted.
-     */
-    async ensureRequiredFieldsFilled(page, product) {
-        const fixedFields = [];
-        // 1. Verify core known inputs (title, description, price_amount)
-        const coreTextFields = [
-            { selector: 'input#title, input[name="title"]', value: product.title.slice(0, 50), name: 'Título*' },
-            { selector: 'textarea#description, textarea[name="description"]', value: product.description.slice(0, 640), name: 'Descripción*' },
-            { selector: 'input#price_amount, input[name="price_amount"]', value: String(product.price), name: 'Precio*' },
-        ];
-        for (const field of coreTextFields) {
-            const loc = page.locator(field.selector).first();
-            if (await loc.isVisible({ timeout: 500 }).catch(() => false)) {
-                const currentVal = (await loc.inputValue().catch(() => '')).trim();
-                if (!currentVal) {
-                    console.warn('[Browser] [RequiredCheck] Core field "%s" is empty! Refilling...', field.name);
-                    await loc.scrollIntoViewIfNeeded().catch(() => null);
-                    await loc.click({ force: true }).catch(() => null);
-                    await loc.fill(field.value);
-                    await loc.press('Tab').catch(() => null);
-                    fixedFields.push(field.name);
-                    await this.randomDelay(300, 600);
-                }
+    async selectFirstCategory(page) {
+        const dropdown = page.locator('walla-dropdown:is([data-testid*="categor" i], [aria-label*="categor" i], [label*="categor" i]), ' +
+            'walla-dropdown:has(.UploadCategoriesSelector__title, input[name="category"], input#category, [aria-haspopup="listbox"][aria-label*="categor" i])');
+        const visible = page.locator(':visible');
+        const trigger = dropdown.locator(DROPDOWN_TRIGGER).and(visible).first();
+        const listbox = dropdown.getByRole('listbox')
+            .or(page.locator('[role="listbox"]:has(.UploadCategoriesSelector__title)'));
+        const details = page.locator(TITLE_INPUT).and(visible).first();
+        const continueButton = page.getByRole('button', { name: /^Continuar$/i }).and(visible).last();
+        const optionsIn = (menu) => menu.locator(ENABLED_OPTION)
+            .and(page.locator(':not(walla-floating-area:is(.walla-floating-area__wrapper--hidden, .walla-floating-area__wrapper--closed) *)'));
+        let options = optionsIn(listbox);
+        await trigger.or(options.first()).or(details).first().waitFor({ timeout: 12000 })
+            .catch(() => { throw new Error('No apareció el selector de categoría de Wallapop'); });
+        if (await trigger.isVisible()) {
+            const controlledId = await trigger.getAttribute('aria-controls');
+            if (controlledId) {
+                options = optionsIn(listbox.or(page.locator('[id=' + JSON.stringify(controlledId) + '] [role="listbox"]')));
+            }
+            if (!(await options.first().isVisible()) && await trigger.getAttribute('aria-expanded') !== 'true') {
+                await trigger.click({ timeout: 5000 });
             }
         }
-        // 2. Verify Estado* (condition)
-        const estadoEmpty = await page.evaluate(() => {
-            const condInput = document.querySelector('input#condition, input[name="condition"]');
-            if (condInput) {
-                if (condInput.value && condInput.value.trim() !== '')
-                    return false;
-                const dd = condInput.closest('walla-dropdown');
-                if (dd) {
-                    const disp = dd.querySelector('walla-text-input input');
-                    if (disp && disp.value && disp.value.trim() !== '')
-                        return false;
-                    if (dd.querySelector('walla-dropdown-item[aria-selected="true"]'))
-                        return false;
-                }
-                return true;
-            }
-            return false;
-        }).catch(() => false);
-        if (estadoEmpty) {
-            console.warn('[Browser] [RequiredCheck] Estado* is empty! Re-running selectCondition...');
-            await this.selectCondition(page, product.condition);
-            fixedFields.push('Estado*');
+        else if (!(await options.first().isVisible()) && await details.isVisible()) {
+            return;
         }
-        // 3. Scan for ANY other empty required text inputs / textareas (not inside walla-dropdown)
-        const fallbackText = ((product.subcategory && product.subcategory.toLowerCase() !== 'auto' ? product.subcategory : '') ||
-            (product.category && product.category.toLowerCase() !== 'auto' ? product.category : '') ||
-            product.title.split(/\s+/)[0] ||
-            'Otro').trim();
-        const emptyRequiredInputs = await page.evaluate(() => {
-            const missing = [];
-            const inputs = Array.from(document.querySelectorAll('input:not([type="hidden"]):not([type="file"]):not([type="search"]):not([type="checkbox"]):not([type="radio"]), textarea'));
-            for (const el of inputs) {
-                if (el.closest('walla-dropdown'))
-                    continue; // Handled in dropdown pass
-                if (el.disabled || el.readOnly)
-                    continue;
-                const rect = el.getBoundingClientRect();
-                if (rect.width === 0 || rect.height === 0)
-                    continue;
-                const wrapper = el.closest('walla-text-input, tsl-upload-form-field-host, [class*="field" i], div');
-                const labelEl = (el.id ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`) : null) || wrapper?.querySelector('label');
-                const labelText = (labelEl?.textContent || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').trim();
-                const isRequired = el.required ||
-                    el.getAttribute('aria-required') === 'true' ||
-                    el.getAttribute('aria-invalid') === 'true' ||
-                    labelText.includes('*');
-                if (isRequired && (!el.value || el.value.trim() === '')) {
-                    missing.push({
-                        id: el.id || '',
-                        name: el.getAttribute('name') || '',
-                        label: labelText || el.id || el.getAttribute('name') || 'unknown-input',
-                        maxLen: el.maxLength > 0 ? el.maxLength : 50,
-                        isTextarea: el.tagName.toLowerCase() === 'textarea',
-                    });
-                }
-            }
-            return missing;
-        }).catch(() => []);
-        for (const item of emptyRequiredInputs) {
-            const sel = item.id
-                ? `#${item.id}`
-                : item.name
-                    ? `${item.isTextarea ? 'textarea' : 'input'}[name="${item.name}"]`
-                    : null;
-            if (!sel)
-                continue;
-            const loc = page.locator(sel).first();
-            if (await loc.isVisible({ timeout: 500 }).catch(() => false)) {
-                const val = /precio|price/i.test(item.label)
-                    ? String(product.price)
-                    : /t[ií]tulo|title/i.test(item.label)
-                        ? product.title.slice(0, item.maxLen)
-                        : /descrip/i.test(item.label)
-                            ? product.description.slice(0, item.maxLen)
-                            : fallbackText.slice(0, item.maxLen);
-                console.warn('[Browser] [RequiredCheck] Filling empty required input "%s" with "%s"', item.label, val);
-                await loc.scrollIntoViewIfNeeded().catch(() => null);
-                await loc.click({ force: true }).catch(() => null);
-                await loc.fill(val);
-                await loc.press('Tab').catch(() => null);
-                fixedFields.push(item.label);
-                await this.randomDelay(300, 600);
-            }
-        }
-        // 4. Scan for ANY empty required walla-dropdown (e.g. Marca*, Talla*, Tipo*, etc.)
-        const emptyDropdowns = await page.evaluate(() => {
-            const missing = [];
-            const dropdowns = Array.from(document.querySelectorAll('walla-dropdown'));
-            for (const dd of dropdowns) {
-                const rect = dd.getBoundingClientRect();
-                if (rect.width === 0 || rect.height === 0)
-                    continue;
-                const testId = dd.getAttribute('data-testid') || '';
-                const ariaLabel = dd.getAttribute('aria-label') || '';
-                const hiddenInp = dd.querySelector('input.walla-dropdown__inner-input__hidden-input, input[type="hidden"]');
-                const hiddenId = hiddenInp?.id || '';
-                const hiddenName = hiddenInp?.getAttribute('name') || '';
-                const dispInp = dd.querySelector('walla-text-input input, input:not([type="hidden"])');
-                const labelEl = dd.querySelector('walla-text-input label, label');
-                const labelText = (labelEl?.textContent || ariaLabel || dd.getAttribute('label') || '').trim();
-                const triggerBtn = dd.querySelector('.walla-dropdown__inner-input[role="button"], div[role="button"]');
-                const isInvalid = triggerBtn?.getAttribute('aria-invalid') === 'true' || dd.getAttribute('aria-invalid') === 'true';
-                const isRequired = labelText.includes('*') || ariaLabel.includes('*') || isInvalid;
-                if (!isRequired)
-                    continue;
-                const hasHiddenVal = Boolean(hiddenInp && hiddenInp.value && hiddenInp.value.trim() !== '');
-                const hasDispVal = Boolean(dispInp && dispInp.value && dispInp.value.trim() !== '');
-                const hasSelectedItem = Boolean(dd.querySelector('walla-dropdown-item[aria-selected="true"], [role="option"][aria-selected="true"]'));
-                if (!hasHiddenVal && !hasDispVal && !hasSelectedItem) {
-                    missing.push({ testId, ariaLabel, hiddenId, hiddenName, labelText });
-                }
-            }
-            return missing;
-        }).catch(() => []);
-        for (const dd of emptyDropdowns) {
-            if (dd.testId === 'condition' || dd.hiddenId === 'condition' || /estado/i.test(dd.labelText)) {
-                await this.selectCondition(page, product.condition);
-                fixedFields.push(dd.labelText || 'Estado*');
-                continue;
-            }
-            const ddRoot = dd.testId
-                ? page.locator(`walla-dropdown[data-testid="${dd.testId}"]`).first()
-                : dd.hiddenId
-                    ? page.locator(`walla-dropdown:has(input#${dd.hiddenId})`).first()
-                    : page.locator(`walla-dropdown[aria-label="${dd.ariaLabel}"]`).first();
-            const trigger = ddRoot.locator('.walla-dropdown__inner-input[role="button"], div[role="button"]').first();
-            if (!(await trigger.isVisible({ timeout: 1000 }).catch(() => false)))
-                continue;
-            console.warn('[Browser] [RequiredCheck] Empty required dropdown "%s" detected! Selecting option...', dd.labelText);
-            await trigger.scrollIntoViewIfNeeded().catch(() => null);
-            await trigger.click().catch(() => trigger.click({ force: true })).catch(() => null);
-            await this.randomDelay(500, 900);
-            const preferredTerms = [
-                product.subcategory,
-                product.category,
-                'Otro',
-                'Otros',
-                'Sin marca',
-                'Estándar',
-            ].filter((t) => Boolean(t && t.trim() && t.toLowerCase() !== 'auto'));
-            let picked = false;
-            for (const term of preferredTerms) {
-                const opt = ddRoot
-                    .locator(`walla-dropdown-item[aria-label*="${term}" i]:not([aria-disabled="true"]), [role="option"][aria-label*="${term}" i]:not([aria-disabled="true"])`)
-                    .or(ddRoot.locator('walla-dropdown-item:not([aria-disabled="true"])').filter({ hasText: new RegExp(term.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&'), 'i') }))
-                    .first();
-                if (await opt.isVisible({ timeout: 600 }).catch(() => false)) {
-                    await opt.scrollIntoViewIfNeeded().catch(() => null);
-                    await opt.click().catch(() => opt.click({ force: true })).catch(() => null);
-                    picked = true;
+        const menuSignature = () => options.evaluateAll(items => items.map(item => (item.getAttribute('aria-label') || item.textContent || '').trim()).join('\n'));
+        for (let level = 0; level < 5; level++) {
+            const first = options.first();
+            await first.waitFor({ timeout: 6000 })
+                .catch(() => { throw new Error('No hay opciones disponibles en la categoría de Wallapop'); });
+            const previousMenu = await menuSignature();
+            const alreadySelected = await first.getAttribute('aria-selected') === 'true';
+            console.log('[Browser] Selecting first Wallapop category: %s', previousMenu.split('\n')[0]);
+            await first.click({ timeout: 5000 });
+            const closeAfter = Date.now() + 1200;
+            const deadline = Date.now() + 5000;
+            let nextLevel = false;
+            while (Date.now() < deadline) {
+                const currentMenu = await menuSignature();
+                if (currentMenu && currentMenu !== previousMenu) {
+                    nextLevel = true;
                     break;
                 }
-            }
-            if (!picked) {
-                const firstOpt = ddRoot.locator('walla-dropdown-item:not([aria-disabled="true"]), [role="option"]:not([aria-disabled="true"])').first();
-                if (await firstOpt.isVisible({ timeout: 800 }).catch(() => false)) {
-                    await firstOpt.scrollIntoViewIfNeeded().catch(() => null);
-                    await firstOpt.click().catch(() => firstOpt.click({ force: true })).catch(() => null);
-                    picked = true;
+                if (currentMenu && alreadySelected && Date.now() >= closeAfter && await details.isVisible()) {
+                    await page.keyboard.press('Escape');
+                    if (await first.isVisible() && await trigger.isVisible())
+                        await trigger.click({ timeout: 1500 });
+                    await first.waitFor({ state: 'hidden', timeout: 1500 });
+                    return;
                 }
-            }
-            if (!picked) {
-                picked = await page.evaluate(({ testId, hiddenId, ariaLabel, terms }) => {
-                    const dd = (testId ? document.querySelector(`walla-dropdown[data-testid="${testId}"]`) : null) ||
-                        (hiddenId ? document.querySelector(`input#${CSS.escape(hiddenId)}`)?.closest('walla-dropdown') : null) ||
-                        (ariaLabel ? document.querySelector(`walla-dropdown[aria-label="${ariaLabel}"]`) : null);
-                    if (!dd)
-                        return false;
-                    const items = Array.from(dd.querySelectorAll('walla-dropdown-item:not([aria-disabled="true"]), [role="option"]:not([aria-disabled="true"])'));
-                    if (items.length === 0)
-                        return false;
-                    let target;
-                    for (const term of terms) {
-                        target = items.find((it) => {
-                            const aria = (it.getAttribute('aria-label') || '').toLowerCase();
-                            const txt = (it.textContent || '').toLowerCase();
-                            return aria.includes(term.toLowerCase()) || txt.includes(term.toLowerCase());
-                        });
-                        if (target)
-                            break;
+                if (!currentMenu) {
+                    if (await details.isVisible())
+                        return;
+                    if (await continueButton.isEnabled({ timeout: 200 }).catch(() => false)) {
+                        await continueButton.click({ timeout: 5000 });
+                        await details.waitFor({ timeout: 10000 })
+                            .catch(() => { throw new Error('No apareció el formulario tras elegir la categoría de Wallapop'); });
+                        return;
                     }
-                    if (!target)
-                        target = items[0];
-                    target.scrollIntoView({ block: 'center' });
-                    target.click();
-                    target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-                    return true;
-                }, { testId: dd.testId, hiddenId: dd.hiddenId, ariaLabel: dd.ariaLabel, terms: preferredTerms }).catch(() => false);
-            }
-            if (picked) {
-                await this.randomDelay(300, 600);
-                const stickyBtn = ddRoot.locator('.walla-dropdown__sticky-button walla-button, .walla-dropdown__sticky-button button').first();
-                if (await stickyBtn.isVisible({ timeout: 400 }).catch(() => false)) {
-                    await stickyBtn.click({ force: true }).catch(() => null);
                 }
-                else {
-                    await page.keyboard.press('Escape').catch(() => null);
-                }
-                fixedFields.push(dd.labelText);
-                await this.randomDelay(300, 600);
+                await page.waitForTimeout(100);
             }
+            if (!nextLevel)
+                break;
         }
-        return fixedFields;
+        throw new Error('Wallapop no confirmó la selección de categoría');
+    }
+    async findInvalidRequiredFields(page) {
+        const dropdown = 'walla-dropdown, tsl-dropdown, walla-select';
+        const fields = page.locator(':is(' + dropdown + ', input:not([type="hidden"]), textarea, select, [role="radiogroup"]):visible');
+        const invalid = await fields.evaluateAll((elements, { dropdown, trigger }) => elements.flatMap((element, index) => {
+            const isDropdown = element.matches(dropdown);
+            if (element.closest('[role="listbox"], [inert], [aria-hidden="true"]') ||
+                (!isDropdown && element.closest(dropdown)) ||
+                element.matches(':disabled, [aria-disabled="true"]'))
+                return [];
+            const control = isDropdown ? element.querySelector(trigger) : element;
+            if (control?.matches(':disabled, [aria-disabled="true"]'))
+                return [];
+            const stored = isDropdown
+                ? control?.querySelector('input[type="hidden"]') ??
+                    element.querySelector('input.walla-dropdown__inner-input__hidden-input')
+                : null;
+            const native = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement ||
+                element instanceof HTMLSelectElement ? element : null;
+            const wrapper = element.closest('walla-text-input, tsl-upload-form-field-host, fieldset');
+            const label = Array.from(native?.labels ?? []).map(item => item.textContent?.trim()).find(Boolean) ||
+                element.getAttribute('aria-label') || control?.getAttribute('aria-label') ||
+                element.getAttribute('label') || (isDropdown ? element.querySelector('label') : wrapper?.querySelector('legend'))?.textContent?.trim() ||
+                native?.getAttribute('placeholder') || '';
+            const key = (stored?.name || stored?.id || native?.name || element.id || element.getAttribute('data-testid') || label)
+                .toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s*\*+\s*$/, '').trim();
+            const markers = [element, control, stored, wrapper];
+            const required = markers.some(item => item?.matches('[required], [aria-required="true"], [aria-invalid="true"]')) ||
+                /\*/.test(label) || /^(title|description|price_amount|price|condition)$/.test(key);
+            const invalid = markers.some(item => item?.getAttribute('aria-invalid') === 'true') ||
+                (native?.willValidate && !native.validity.valid);
+            if (!required && !invalid)
+                return [];
+            let empty;
+            let kind = 'other';
+            if (isDropdown) {
+                const display = control?.querySelector('input:not([type="hidden"])');
+                empty = stored ? !stored.value.trim() : !display?.value.trim() &&
+                    !element.querySelector('[aria-selected="true"], [aria-checked="true"], input:checked');
+                kind = 'dropdown';
+            }
+            else if (native instanceof HTMLInputElement && native.type === 'radio') {
+                const root = native.getRootNode();
+                empty = native.name ? !Array.from(root.querySelectorAll('input[type="radio"]:checked'))
+                    .some(item => item.name === native.name && item.form === native.form) : !native.checked;
+            }
+            else if (native instanceof HTMLInputElement && native.type === 'checkbox') {
+                empty = !native.checked;
+            }
+            else if (native instanceof HTMLInputElement && native.type === 'file') {
+                empty = !native.files?.length;
+            }
+            else if (native) {
+                empty = !native.value.trim();
+                kind = native instanceof HTMLSelectElement ? 'select' : 'text';
+            }
+            else {
+                empty = !element.querySelector('[aria-checked="true"], input:checked');
+            }
+            return (required && empty) || invalid
+                ? [{ index, kind, key, label: label || key || 'Campo obligatorio', empty }]
+                : [];
+        }), { dropdown, trigger: DROPDOWN_TRIGGER });
+        return invalid.map(({ index, ...field }) => ({ ...field, locator: fields.nth(index) }));
+    }
+    async ensureRequiredFieldsFilled(page, product) {
+        const productValues = {
+            title: product.title, titulo: product.title,
+            description: product.description, descripcion: product.description,
+            price_amount: product.price, price: product.price, precio: product.price,
+            brand: product.brand, marca: product.brand,
+            model: product.model, modelo: product.model,
+            year: product.year, ano: product.year,
+            style: product.style, estilo: product.style,
+            material: product.material, color: product.color,
+            location: product.location, ubicacion: product.location,
+            weight: product.weight, peso: product.weight,
+        };
+        const normalize = (value) => value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s*\*+\s*$/, '').trim();
+        const initial = await this.findInvalidRequiredFields(page);
+        let remaining = initial;
+        for (const original of initial) {
+            const field = remaining.find(item => item.key === original.key && item.label === original.label && item.kind === original.kind);
+            if (!field)
+                continue;
+            const { kind, label, key, locator, empty } = field;
+            const value = String(productValues[key] ?? productValues[normalize(label)] ?? '').trim();
+            try {
+                if (kind === 'dropdown' && (key === 'condition' || normalize(label) === 'estado')) {
+                    if (empty)
+                        await this.selectCondition(page, product.condition);
+                }
+                else if (kind === 'dropdown' && empty && !/categor/i.test(key + label)) {
+                    const trigger = locator.locator(DROPDOWN_TRIGGER).and(page.locator(':visible')).first();
+                    const options = locator.locator(ENABLED_OPTION);
+                    if (!(await options.first().isVisible()) && await trigger.getAttribute('aria-expanded', { timeout: 2500 }) !== 'true') {
+                        await trigger.click({ timeout: 2500 });
+                    }
+                    const choices = [value, 'Otro', 'Otros', 'Sin marca', 'Estándar'].map(normalize).filter(Boolean);
+                    await options.first().waitFor({ timeout: 2500 }).catch(() => undefined);
+                    const labels = await options.evaluateAll(items => items.map(item => item.getAttribute('aria-label') || item.textContent || ''));
+                    const match = choices.map(choice => labels.findIndex(option => normalize(option) === choice)).find(index => index >= 0);
+                    if (match !== undefined) {
+                        await options.nth(match).click({ timeout: 2500 });
+                        const confirm = locator.locator('.walla-dropdown__sticky-button :is(walla-button, button):visible').first();
+                        if (await confirm.isVisible())
+                            await confirm.click({ timeout: 2500 });
+                    }
+                    if (await options.first().isVisible())
+                        await page.keyboard.press('Escape');
+                }
+                else if (kind === 'text' && value && await locator.isEditable({ timeout: 2500 })) {
+                    const limit = await locator.evaluate((input) => input.maxLength);
+                    const text = limit >= 0 ? value.slice(0, limit) : value;
+                    if (await locator.inputValue() !== text) {
+                        await locator.fill(text, { timeout: 2500 });
+                        await locator.press('Tab', { timeout: 2500 });
+                    }
+                }
+                else if (kind === 'select' && empty && value) {
+                    const options = await locator.locator('option:not(:disabled)').evaluateAll(items => items.map(option => ({ label: option.label, value: option.value })));
+                    const option = options.find(item => normalize(item.label) === normalize(value) || item.value === value);
+                    if (option)
+                        await locator.selectOption({ value: option.value }, { timeout: 2500 });
+                }
+            }
+            catch (error) {
+                console.warn('[Browser] Could not fill required field %s: %s', label, error);
+            }
+            // Later fields can be replaced when a selection changes the form.
+            remaining = await this.findInvalidRequiredFields(page);
+        }
+        const missing = [...new Set(remaining.map(field => field.label))];
+        const fixed = [...new Set(initial.map(field => field.label))].filter(label => !missing.includes(label));
+        return { fixed, missing };
+    }
+    async getPublicationConfirmation(page) {
+        const currentListing = publishedListing(page.url());
+        if (currentListing)
+            return currentListing;
+        const visible = page.locator(':visible');
+        const listingLink = page.getByRole('link', { name: /^(?:Ver|Ir al) anuncio$/i }).and(visible).first();
+        if (await listingLink.isVisible()) {
+            const href = await listingLink.getAttribute('href', { timeout: 500 }).catch(() => null);
+            const listing = href && publishedListing(href, page.url());
+            if (listing)
+                return listing;
+        }
+        const success = page.getByTestId('success-message').or(page.getByText(PUBLICATION_SUCCESS)).and(visible).first();
+        if (await success.isVisible())
+            return { success: true };
+        const observedSuccess = await page.evaluate(({ source, flags }) => {
+            const confirmation = new RegExp(source, flags);
+            const popups = (window.__capturedPopups ?? []);
+            return popups.some(popup => confirmation.test(popup.text));
+        }, { source: PUBLICATION_SUCCESS.source, flags: PUBLICATION_SUCCESS.flags }).catch(() => false);
+        if (observedSuccess)
+            return { success: true };
     }
     async setupErrorObserver(page) {
         try {
@@ -1160,10 +1172,12 @@ class BrowserService {
                     if (!text || text.length < 2 || text.length > 500)
                         return;
                     // Never treat informational banners, bulky promos, NUEVO badge, or loading states as errors
-                    if (/^(nuevo|new)$/i.test(text) || /revisa la informaci|hemos rellenado|detalles por ti|cargando|subiendo|guardando|loading|espera|por favor|procesando|productos voluminosos|servicio de env[ií]o|incluye recogida|el coste del servicio|ni lo notar[aá]s|bulky|nuevo/i.test(text)) {
+                    if (/^(nuevo|new)$/i.test(text) || /revisa la informaci|hemos rellenado|detalles por ti|cargando|subiendo|guardando|loading|espera|procesando|productos voluminosos|servicio de env[ií]o|incluye recogida|el coste del servicio|ni lo notar[aá]s|bulky/i.test(text)) {
                         return;
                     }
                     const style = window.getComputedStyle(el);
+                    if (!el.getClientRects().length || style.visibility === 'hidden' || style.opacity === '0')
+                        return;
                     const role = el.getAttribute('role') || '';
                     const cls = (typeof el.className === 'string' ? el.className : '') + ' ' + (el.getAttribute('class') || '');
                     const tag = el.tagName.toLowerCase();
@@ -1258,7 +1272,7 @@ class BrowserService {
                     const trimmed = t.trim();
                     if (/^(nuevo|new|ok|cerrar|close|ver|ayuda)$/i.test(trimmed))
                         return true;
-                    return /revisa la informaci|hemos rellenado|detalles por ti|cargando|subiendo|guardando|loading|espera|por favor|procesando|productos voluminosos|servicio de env[ií]o|incluye recogida|el coste del servicio|ni lo notar[aá]s|bulky|\bnuevo\b/i.test(t);
+                    return /revisa la informaci|hemos rellenado|detalles por ti|cargando|subiendo|guardando|loading|espera|procesando|productos voluminosos|servicio de env[ií]o|incluye recogida|el coste del servicio|ni lo notar[aá]s|bulky/i.test(t);
                 }
                 // 1. Check real-time captured popups from MutationObserver (newest first)
                 const captured = (window.__capturedPopups || []);
@@ -1325,7 +1339,7 @@ class BrowserService {
                         return false;
                     if (isIgnoredMessage(text))
                         return false;
-                    if (!/obligatorio|requerido|inv[aá]lido|error|falta|introduce/i.test(text))
+                    if (!/obligatori[oa]|requerid[oa]|inv[aá]lid[oa]|error|falta|introduce|completa (?:el|este|los) campo/i.test(text))
                         return false;
                     const style = window.getComputedStyle(el);
                     const rect = el.getBoundingClientRect();
@@ -1363,9 +1377,6 @@ class BrowserService {
                 }
                 return null;
             });
-            if (errorText && /cargando|subiendo|guardando|loading|espera|por favor|procesando|productos voluminosos|servicio de env[ií]o|incluye recogida|el coste del servicio|ni lo notar[aá]s|\bnuevo\b/i.test(errorText)) {
-                return null;
-            }
             return errorText;
         }
         catch (_) {
@@ -1506,28 +1517,38 @@ class BrowserService {
     // ─── Publishing ──────────────────────────────────────────────────────────────
     async publishProduct(product) {
         const page = await this.ensurePage();
-        let lastNetworkError = null;
-        const responseListener = async (res) => {
-            try {
-                const url = res.url();
-                if (res.status() >= 400 && (url.includes('wallapop.com/api') || url.includes('/catalog') || url.includes('/items'))) {
-                    const text = await res.text().catch(() => '');
-                    try {
-                        const json = JSON.parse(text);
-                        const errMsg = json.message || json.error || json.title || json.detail || (json.errors && JSON.stringify(json.errors));
-                        if (errMsg) {
-                            console.warn('[Browser] Captured API error response (%d %s): %s', res.status(), url, errMsg);
-                            lastNetworkError = typeof errMsg === 'string' ? errMsg : JSON.stringify(errMsg);
-                        }
-                    }
-                    catch (_) {
-                        if (text && text.length < 300) {
-                            lastNetworkError = text;
-                        }
-                    }
+        let lastNetworkError;
+        let confirmedResponse;
+        let submitting = false;
+        const responseListener = async (response) => {
+            if (!submitting || response.request().method() !== 'POST')
+                return;
+            const endpoint = new URL(response.url());
+            if (!/(^|\.)wallapop\.com$/i.test(endpoint.hostname) ||
+                !/^\/(?:api\/)?(?:v\d+\/)?(?:catalog\/)?(?:items|listings)(?:\/(?:(?:[\w-]+\/)?publish|create))?\/?$/i.test(endpoint.pathname))
+                return;
+            const body = await response.json().catch(() => undefined);
+            if (response.status() === 200 || response.status() === 201) {
+                const state = body?.status ?? body?.item?.status ?? body?.data?.status;
+                if (body?.success === false || /^(draft|pending|unpublished)$/i.test(state ?? ''))
+                    return;
+                const link = response.headers().location || body?.url || body?.data?.url;
+                const listing = typeof link === 'string' ? publishedListing(link, response.url()) : undefined;
+                const id = body?.id ?? body?.itemId ?? body?.item_id ?? body?.item?.id ?? body?.data?.id;
+                if (listing)
+                    confirmedResponse = listing;
+                else if ((typeof id === 'string' && /^[\w-]+$/.test(id)) || typeof id === 'number') {
+                    confirmedResponse = { success: true, wallapopId: String(id) };
+                }
+                else if (response.status() === 201) {
+                    confirmedResponse = { success: true };
                 }
             }
-            catch (_) { }
+            else if (response.status() >= 400) {
+                const message = body?.message || body?.error || body?.detail || body?.errors;
+                lastNetworkError = typeof message === 'string' ? message :
+                    message ? JSON.stringify(message) : 'Wallapop devolvió un error al publicar (HTTP ' + response.status() + ')';
+            }
         };
         page.on('response', responseListener);
         try {
@@ -1646,96 +1667,7 @@ class BrowserService {
             }
             await this.acceptCookies(page);
             await this.dismissPopups(page);
-            // ── Step 4: Category & Subcategory selection ─────────────────────────
-            console.log('[Browser] Checking Step 4: Category & Subcategory...');
-            await this.randomDelay(1500, 2500);
-            // Check if Wallapop already auto-selected a category and displayed details
-            const formAlreadyVisible = await page
-                .locator('input#title, input[name="title"], textarea#description')
-                .or(page.getByText('Revisa la información'))
-                .first()
-                .isVisible()
-                .catch(() => false);
-            if (formAlreadyVisible) {
-                console.log('[Browser] Category was auto-selected by Wallapop. Details form is already visible.');
-            }
-            else {
-                // Open category dropdown
-                const catDropdown = page
-                    .locator('walla-dropdown div[role="button"], walla-dropdown .walla-dropdown__inner-input, walla-dropdown')
-                    .first();
-                if (await catDropdown.isVisible({ timeout: 8000 }).catch(() => false)) {
-                    console.log('[Browser] Opening category dropdown...');
-                    await catDropdown.scrollIntoViewIfNeeded();
-                    await catDropdown.click({ force: true });
-                    await this.randomDelay(1500, 2500);
-                    // Get suggested items (preferring the category listbox with UploadCategoriesSelector__title)
-                    const catListbox = page.locator('div[role="listbox"]:has(.UploadCategoriesSelector__title)');
-                    const items = (await catListbox.count().catch(() => 0)) > 0
-                        ? catListbox.locator('walla-dropdown-item:not([aria-disabled="true"])')
-                        : page.locator('walla-dropdown-item, [role="option"]');
-                    const itemCount = await items.count().catch(() => 0);
-                    console.log('[Browser] Found %d items in category dropdown', itemCount);
-                    let selected = false;
-                    if (itemCount > 0) {
-                        // Click the first suggested category
-                        const firstItem = items.first();
-                        const firstText = ((await firstItem.getAttribute('aria-label').catch(() => '')) ||
-                            (await firstItem.textContent().catch(() => '')) ||
-                            '').trim().replace(/\s+/g, ' ');
-                        console.log('[Browser] Selecting suggested category: "%s"', firstText);
-                        await firstItem.scrollIntoViewIfNeeded();
-                        await firstItem.click({ force: true });
-                        await this.randomDelay(1500, 2500);
-                        selected = true;
-                        // Check if subcategories opened (dropdown remains open with subcategory items)
-                        const subcatItems = (await catListbox.count().catch(() => 0)) > 0
-                            ? page.locator('walla-floating-area:not([class*="hidden"]) div[role="listbox"]:has(.UploadCategoriesSelector__title) walla-dropdown-item:not([aria-disabled="true"])')
-                            : page.locator('walla-floating-area:not([class*="hidden"]) walla-dropdown-item, walla-dropdown-item:visible, [role="option"]:visible');
-                        const subcatCount = await subcatItems.count().catch(() => 0);
-                        console.log('[Browser] Subcategory items count after first click: %d', subcatCount);
-                        if (subcatCount > 0) {
-                            const firstSubcat = subcatItems.first();
-                            const subcatText = ((await firstSubcat.getAttribute('aria-label').catch(() => '')) ||
-                                (await firstSubcat.textContent().catch(() => '')) ||
-                                '').trim().replace(/\s+/g, ' ');
-                            console.log('[Browser] Selecting subcategory: "%s"', subcatText);
-                            await firstSubcat.scrollIntoViewIfNeeded();
-                            await firstSubcat.click({ force: true });
-                            await this.randomDelay(1500, 2500);
-                        }
-                    }
-                    if (!selected) {
-                        // Fallback: pick any category item
-                        const anyItem = page.locator('walla-dropdown-item, [role="option"], div[role="button"]').first();
-                        if (await anyItem.isVisible({ timeout: 2500 }).catch(() => false)) {
-                            await anyItem.click({ force: true });
-                            await this.randomDelay(1000, 2000);
-                        }
-                    }
-                }
-            }
-            // Check if a "Continuar" button is present and enabled after category step
-            const continueButtons = page.getByRole('button', { name: /Continuar/i });
-            const countCatBtn = await continueButtons.count().catch(() => 0);
-            for (let i = countCatBtn - 1; i >= 0; i--) {
-                const btn = continueButtons.nth(i);
-                if (await btn.isVisible().catch(() => false) && await btn.isEnabled().catch(() => false)) {
-                    console.log('[Browser] Clicking Continuar after category (index %d)...', i);
-                    await btn.click({ force: true });
-                    await this.randomDelay(2000, 3000);
-                    break;
-                }
-            }
-            // Wait for full product details form (Título*, Descripción*, etc.) to settle
-            console.log('[Browser] Waiting for form fields to settle...');
-            const formDetector = page
-                .locator('input#title, input[name="title"], textarea#description')
-                .or(page.getByText('Revisa la información'))
-                .or(page.getByText('Detalles del producto'))
-                .first();
-            await formDetector.waitFor({ state: 'visible', timeout: 20000 }).catch(() => null);
-            await this.randomDelay(2000, 3000);
+            await this.selectFirstCategory(page);
             await this.acceptCookies(page);
             await this.dismissPopups(page);
             await this.setupErrorObserver(page);
@@ -2071,113 +2003,81 @@ class BrowserService {
             await this.randomDelay(800, 1500);
             // Ensure "Estándar" (#delivery) remains selected before clicking Publicar
             await this.selectEstandarShipping(page);
-            // Pre-publish validation check: Ensure ALL required fields are filled and none are empty
-            for (let pass = 1; pass <= 2; pass++) {
-                const fixed = await this.ensureRequiredFieldsFilled(page, product);
-                if (fixed.length === 0)
-                    break;
-                console.log('[Browser] [Pre-publish Check] Pass %d fixed fields: %s', pass, fixed.join(', '));
-                await this.randomDelay(400, 800);
-            }
-            // ── Step 8: Final Publish Button ──────────────────────────────────────
-            await this.randomDelay(1000, 2000);
-            const publishBtn = page
-                .getByRole('button', { name: /^Publicar$/i })
-                .or(page.locator('button:has-text("Publicar")'))
-                .last();
+            const publishButton = page.getByRole('button', { name: /^Publicar(?: anuncio| producto)?$/i })
+                .and(page.locator(':visible')).last();
             const clickPublish = async () => {
-                if (!(await publishBtn.isVisible({ timeout: 5000 }).catch(() => false)))
-                    return false;
-                // Clear any stale non-fatal errors from earlier steps (e.g. suggestions/drafts) before publishing
-                lastNetworkError = null;
+                await publishButton.waitFor({ timeout: 5000 });
                 await page.evaluate(() => {
                     window.__capturedPopups = [];
-                }).catch(() => null);
-                await publishBtn.scrollIntoViewIfNeeded().catch(() => null);
-                console.log('[Browser] Clicking final Publicar button...');
-                await publishBtn.click({ force: true });
-                return true;
+                });
+                lastNetworkError = undefined;
+                submitting = true;
+                await publishButton.click({ timeout: 5000 });
             };
-            const clicked = await clickPublish();
-            if (!clicked) {
-                const popupErr = await this.getRedPopupOrErrorText(page);
-                await this.screenshot(`publish-no-submit-${product.id}`);
-                return { success: false, error: popupErr || lastNetworkError || 'Could not find publish button' };
+            const fieldsError = (missing) => 'Revisa los campos obligatorios: ' + missing.join(', ');
+            // Selecting a dropdown can add or reset fields. Verify the current form before submitting.
+            for (let pass = 0; pass < 2; pass++) {
+                const { fixed, missing } = await this.ensureRequiredFieldsFilled(page, product);
+                if (fixed.length)
+                    console.log('[Browser] Filled required fields: %s', fixed.join(', '));
+                if (!missing.length)
+                    break;
             }
-            // ── Wait for confirmation or red popup error ─────────────────────────
-            console.log('[Browser] Waiting for publication confirmation or error popup...');
-            let pollStart = Date.now();
-            const maxWaitMs = 30000;
-            let finalError = null;
-            let retriedAfterValidation = false;
-            while (Date.now() - pollStart < maxWaitMs) {
-                await page.waitForTimeout(600);
-                // 1. Check if a real red popup / toast or validation error appeared (not "Cargando...", bulky promo or "NUEVO" badge)
-                const errorPopup = await this.getRedPopupOrErrorText(page);
-                if (errorPopup &&
-                    !/cargando|loading|subiendo|guardando|espera|procesando|productos voluminosos|servicio de env[ií]o|incluye recogida|el coste del servicio|ni lo notar[aá]s|\bnuevo\b|\bnew\b/i.test(errorPopup)) {
-                    if (!retriedAfterValidation && /obligatorio|requerido|falta|completa|campo/i.test(errorPopup)) {
-                        retriedAfterValidation = true;
-                        console.warn('[Browser] Validation error after Publicar ("%s"). Re-checking required fields and retrying...', errorPopup);
-                        const fixed = await this.ensureRequiredFieldsFilled(page, product);
-                        if (fixed.length > 0 || (await clickPublish())) {
-                            pollStart = Date.now();
+            const missing = (await this.findInvalidRequiredFields(page)).map(field => field.label);
+            if (missing.length) {
+                await this.screenshot('publish-required-fields-' + product.id);
+                return { success: false, error: fieldsError([...new Set(missing)]) };
+            }
+            await clickPublish();
+            let deadline = Date.now() + 30000;
+            let retried = false;
+            let previousValidation;
+            while (Date.now() < deadline) {
+                const confirmation = await this.getPublicationConfirmation(page) || confirmedResponse;
+                if (confirmation)
+                    return confirmation;
+                const popup = await this.getRedPopupOrErrorText(page);
+                if (popup !== previousValidation)
+                    previousValidation = undefined;
+                const error = lastNetworkError || (popup === previousValidation ? undefined : popup);
+                if (error) {
+                    if (!retried && /obligatori|requerid|falta|completa|campo/i.test(error)) {
+                        retried = true;
+                        const { fixed, missing } = await this.ensureRequiredFieldsFilled(page, product);
+                        if (missing.length) {
+                            await this.screenshot('publish-required-fields-' + product.id);
+                            return { success: false, error: fieldsError(missing) };
+                        }
+                        if (fixed.length) {
+                            const alreadyConfirmed = await this.getPublicationConfirmation(page) || confirmedResponse;
+                            if (alreadyConfirmed)
+                                return alreadyConfirmed;
+                            previousValidation = popup ?? undefined;
+                            await clickPublish();
+                            deadline = Date.now() + 30000;
                             continue;
                         }
                     }
-                    console.warn('[Browser] Detected error popup: "%s"', errorPopup);
-                    finalError = errorPopup;
-                    await page.waitForTimeout(800);
-                    await this.screenshot(`publish-error-${product.id}`);
-                    break;
+                    await this.screenshot('publish-error-' + product.id);
+                    return { success: false, error };
                 }
-                if (lastNetworkError) {
-                    console.warn('[Browser] Detected network error: "%s"', lastNetworkError);
-                    finalError = lastNetworkError;
-                    await this.screenshot(`publish-network-error-${product.id}`);
-                    break;
-                }
-                // 2. Check for success URL
-                const currentUrl = page.url();
-                const itemUrlMatch = currentUrl.match(/wallapop\.com\/.*?(?:item|anuncio|app\/item|i)\/(\d+)/i) ||
-                    currentUrl.match(/wallapop\.com\/.*?\/(\d{8,})/);
-                if (itemUrlMatch) {
-                    console.log('[Browser] Published successfully (item URL): %s', currentUrl);
-                    return { success: true, wallapopId: itemUrlMatch[1], url: currentUrl };
-                }
-                // 3. Check for success indicators
-                const successEl = page
-                    .locator('[data-testid="success-message"], [class*="success"], .toast-success')
-                    .or(page.getByText(/¡Enhorabuena!|Tu anuncio ha sido publicado|anuncio publicado|has publicado|¡Listo!|Ya est[aá] en venta|Tu producto ya est[aá]|Ver anuncio|Subir otro/i))
-                    .first();
-                if (await successEl.isVisible().catch(() => false)) {
-                    const match = currentUrl.match(/\/(\d{5,})/);
-                    console.log('[Browser] Published successfully (via success indicator)');
-                    return { success: true, wallapopId: match ? match[1] : undefined, url: currentUrl };
-                }
-                // 4. Navigated away from upload page
-                if (!currentUrl.includes('/app/catalog/upload') && !currentUrl.includes('/app/upload')) {
-                    console.log('[Browser] Navigated away from upload page, assuming published: %s', currentUrl);
-                    return { success: true, url: currentUrl };
-                }
+                await page.waitForTimeout(250);
             }
-            if (finalError) {
-                return { success: false, error: finalError };
-            }
-            // Final check
-            const lastCheckError = (await this.getRedPopupOrErrorText(page)) || lastNetworkError;
-            if (lastCheckError &&
-                !/cargando|loading|subiendo|guardando|espera|procesando|productos voluminosos|servicio de env[ií]o|incluye recogida|el coste del servicio|ni lo notar[aá]s|\bnuevo\b|\bnew\b/i.test(lastCheckError)) {
-                await this.screenshot(`publish-error-${product.id}`);
-                return { success: false, error: lastCheckError };
-            }
-            await this.screenshot(`publish-ambiguous-${product.id}`);
+            const confirmation = await this.getPublicationConfirmation(page) || confirmedResponse;
+            if (confirmation)
+                return confirmation;
+            await this.screenshot('publish-ambiguous-' + product.id);
             return {
                 success: false,
-                error: 'Помилка публікації на Wallapop: не вдалося підтвердити успіх. Перевірте обов\'язкові поля.',
+                error: lastNetworkError || await this.getRedPopupOrErrorText(page) || 'Wallapop no confirmó la publicación del anuncio.',
             };
         }
         catch (err) {
+            if (submitting) {
+                const confirmation = await this.getPublicationConfirmation(page).catch(() => undefined) || confirmedResponse;
+                if (confirmation)
+                    return confirmation;
+            }
             const popupErr = await this.getRedPopupOrErrorText(page).catch(() => null);
             const rawMsg = err instanceof Error ? err.message : String(err);
             const errorMsg = popupErr || lastNetworkError || rawMsg;

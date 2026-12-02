@@ -24,6 +24,13 @@ export function getImageUrl(path: string | undefined): string {
   return `/${clean}`;
 }
 
+export function getWallapopListingUrl({ wallapopId, wallapopUrl }: Pick<Product, 'wallapopId' | 'wallapopUrl'>): string | undefined {
+  if (wallapopUrl && /^https:\/\/(?:[\w-]+\.)*wallapop\.com\/(?:app\/)?(?:item|anuncio|i)\/[^/?#]+\/?(?:[?#]|$)/i.test(wallapopUrl)) {
+    return wallapopUrl;
+  }
+  if (wallapopId) return `https://es.wallapop.com/item/${encodeURIComponent(wallapopId)}`;
+}
+
 const api = axios.create({
   baseURL: typeof window !== 'undefined' ? '/api' : `${getApiBaseUrl().replace(/\/+$/, '')}/api`,
   headers: {

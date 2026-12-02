@@ -556,6 +556,7 @@ test('Wallapop selects Estado* and fills all required walla-dropdown and input f
   await page.setContent(`
     <style>
       .walla-floating-area__wrapper--hidden [slot="floating-area-content"] { display: none; }
+      walla-dropdown-item { display: block; min-height: 20px; }
     </style>
     <div class="row">
       <walla-dropdown aria-label="Color" data-testid="color">
@@ -570,7 +571,7 @@ test('Wallapop selects Estado* and fills all required walla-dropdown and input f
         </walla-floating-area>
       </walla-dropdown>
 
-      <walla-dropdown aria-label="Marca*" data-testid="brand">
+      <walla-dropdown aria-label="Marca*" aria-required="true" data-testid="brand">
         <walla-floating-area class="walla-floating-area__wrapper--hidden">
           <div class="walla-dropdown__inner-input" role="button" aria-label="Marca*">
             <walla-text-input><label>Marca*</label><input type="text"></walla-text-input>
@@ -650,7 +651,8 @@ test('Wallapop selects Estado* and fills all required walla-dropdown and input f
   assert.equal(await page.locator('#condition').inputValue(), 'en_buen_estado');
   assert.equal(await page.locator('#color').inputValue(), '');
 
-  const fixed = await browserService.ensureRequiredFieldsFilled(page, product);
+  const { fixed, missing } = await browserService.ensureRequiredFieldsFilled(page, product);
+  assert.deepEqual(missing, []);
   assert.ok(fixed.includes('Título*'));
   assert.ok(fixed.includes('Descripción*'));
   assert.ok(fixed.includes('Precio*'));
@@ -660,4 +662,124 @@ test('Wallapop selects Estado* and fills all required walla-dropdown and input f
   assert.equal(await page.locator('#description').inputValue(), 'Mesa en muy buen estado');
   assert.equal(await page.locator('#price_amount').inputValue(), '45');
   assert.equal(await page.locator('#brand').inputValue(), 'otro');
+});
+
+test('Wallapop chooses the first suggested category, verifies required fields, and recognizes publication', { timeout: 30000 }, async t => {
+  const { chromium } = require('playwright');
+  const { browserService } = require('../dist/services/browser.service');
+  const browser = await chromium.launch({ channel: 'chrome' }).catch(() => chromium.launch());
+  t.after(() => browser.close());
+  const product = {
+    id: 'wallapop-form-test', title: 'Mesa de madera', description: 'Mesa para el baño',
+    condition: 'good', price: 45, category: 'Hogar', images: '[]',
+  };
+
+  async function publish({ missingModel = false, confirmation = 'link' } = {}) {
+    const page = await browser.newPage();
+    const ensurePage = t.mock.method(browserService, 'ensurePage', async () => page);
+    const delay = t.mock.method(browserService, 'randomDelay', async () => {});
+    const screenshot = t.mock.method(browserService, 'screenshot', async () => {});
+    try {
+      await page.route('**/*', route => {
+        const pathname = new URL(route.request().url()).pathname;
+        if (pathname === '/catalog/suggestions') return route.fulfill({ status: 503 });
+        if (pathname === '/api/v3/items') return route.fulfill({ status: 201, json: { id: '987654321' } });
+        return route.fulfill({ contentType: 'text/html; charset=utf-8', body: `
+          <style>walla-dropdown-item { display: block; min-height: 24px; }</style>
+          <button id="start">Algo que ya no necesito</button>
+          <section id="summary" hidden>
+            <textarea></textarea>
+            <button id="next">Continuar</button>
+          </section>
+          <walla-dropdown aria-label="Color"><div role="button" onclick="sessionStorage.setItem('wrong', 'true')">Color</div></walla-dropdown>
+          <section id="category" hidden>
+            <walla-dropdown aria-label="Categoría*">
+              <div role="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="category-content" id="open">Categoría</div>
+              <div id="category-content" hidden>
+                <div role="listbox">
+                  <span class="UploadCategoriesSelector__title">Categorías sugeridas</span>
+                  <walla-dropdown-item role="option" aria-label="Accesorios baño" aria-selected="true"></walla-dropdown-item>
+                  <walla-dropdown-item role="option" aria-label="Textiles de baño" aria-selected="false"></walla-dropdown-item>
+                </div>
+              </div>
+            </walla-dropdown>
+          </section>
+          <section id="details" hidden>
+            <label for="title">Título*</label><input id="title">
+            <label for="description">Descripción*</label><textarea id="description"></textarea>
+            <label for="price_amount">Precio*</label><input id="price_amount">
+            <walla-dropdown aria-label="Estado*" data-testid="condition">
+              <div role="button">Estado*<input type="hidden" id="condition" value="good"></div>
+            </walla-dropdown>
+            ${missingModel ? '<label for="model">Modelo</label><input id="model" aria-required="true">' : ''}
+            <div id="feedback" role="alert" hidden></div>
+            <button id="submit">Publicar</button>
+          </section>
+          <script>
+            const el = id => document.getElementById(id);
+            el('start').onclick = () => { el('start').hidden = true; el('summary').hidden = false; };
+            el('next').onclick = () => {
+              el('summary').hidden = true;
+              setTimeout(() => { el('category').hidden = false; }, 300);
+            };
+            el('open').onclick = () => {
+              el('open').setAttribute('aria-expanded', 'true');
+              setTimeout(() => { el('category-content').hidden = false; }, 300);
+            };
+            for (const option of document.querySelectorAll('[role="option"]')) {
+              option.onclick = () => {
+                sessionStorage.setItem('category', option.getAttribute('aria-label'));
+                el('category').hidden = true;
+                el('details').hidden = false;
+              };
+            }
+            el('submit').onclick = () => {
+              const count = Number(sessionStorage.getItem('submissions')) + 1;
+              sessionStorage.setItem('submissions', count);
+              if (count === 1) {
+                el('price_amount').value = '';
+                el('feedback').textContent = 'Por favor, completa el campo obligatorio de precio';
+                el('feedback').hidden = false;
+                return;
+              }
+              sessionStorage.setItem('price', el('price_amount').value);
+              void fetch('/catalog/suggestions');
+              if (${JSON.stringify(confirmation)} === 'response') {
+                el('feedback').hidden = true;
+                void fetch('/api/v3/items', { method: 'POST' });
+                return;
+              }
+              el('feedback').textContent = 'Tu anuncio ha sido publicado';
+              el('feedback').hidden = false;
+              el('feedback').insertAdjacentHTML('afterend', '<a href="/item/mesa-de-madera-987654321">Ver anuncio</a>');
+            };
+          </script>
+        ` });
+      });
+
+      const result = await browserService.publishProduct(product);
+      const storage = await page.evaluate(() => ({ ...sessionStorage }));
+      return { result, storage };
+    } finally {
+      screenshot.mock.restore();
+      delay.mock.restore();
+      ensurePage.mock.restore();
+      await page.close();
+    }
+  }
+
+  const completed = await publish();
+  assert.deepEqual(completed.result, {
+    success: true, wallapopId: '987654321', url: 'https://es.wallapop.com/item/mesa-de-madera-987654321',
+  });
+  assert.deepEqual(completed.storage, { category: 'Accesorios baño', submissions: '2', price: '45' });
+
+  const confirmedByResponse = await publish({ confirmation: 'response' });
+  assert.deepEqual(confirmedByResponse.result, { success: true, wallapopId: '987654321' });
+  assert.deepEqual(confirmedByResponse.storage, { category: 'Accesorios baño', submissions: '2', price: '45' });
+
+  const blocked = await publish({ missingModel: true });
+  assert.equal(blocked.result.success, false);
+  assert.match(blocked.result.error, /Modelo/);
+  assert.deepEqual(blocked.storage, { category: 'Accesorios baño' });
 });

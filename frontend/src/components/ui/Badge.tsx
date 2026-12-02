@@ -6,9 +6,10 @@ import { getStatusLabel, getStatusColor, cn } from '@/lib/utils';
 interface StatusBadgeProps {
   status: ProductStatus;
   className?: string;
+  platform?: string;
 }
 
-export function StatusBadge({ status, className }: StatusBadgeProps) {
+export function StatusBadge({ status, className, platform }: StatusBadgeProps) {
   return (
     <span
       className={cn(
@@ -17,7 +18,7 @@ export function StatusBadge({ status, className }: StatusBadgeProps) {
         className
       )}
     >
-      {getStatusLabel(status)}
+      {platform ? platform + ' · ' : ''}{getStatusLabel(status)}
     </span>
   );
 }
