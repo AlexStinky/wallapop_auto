@@ -915,6 +915,8 @@ class BrowserService {
     async selectFirstCategory(page) {
         const fieldName = /^categor[ií]a(?:\s+y\s+subcategor[ií]a)?\s*\*?$/i;
         const sectionTitle = page.getByText(/^selecciona una categor[ií]a para tu anuncio$/i);
+        const categoryHeading = page.locator('.UploadCategoriesSelector__title');
+        const categoryPopup = '.walla-dropdown__floating-area[part="dropdown-content-wrapper"]';
         const dropdown = page.locator('walla-dropdown:is([data-testid*="categor" i], [aria-label*="categor" i], [label*="categor" i]), ' +
             'walla-dropdown:has(.UploadCategoriesSelector__title, input[name="category"], input#category, [aria-haspopup="listbox"][aria-label*="categor" i])').or(page.locator('walla-dropdown, tsl-dropdown, walla-select').filter({ has: page.getByText(fieldName) }));
         const visible = page.locator(':visible');
@@ -923,14 +925,12 @@ class BrowserService {
             .or(page.getByRole('combobox', { name: fieldName }))
             .and(visible).first();
         const listbox = dropdown.getByRole('listbox')
-            .or(page.locator('[role="listbox"]:has(.UploadCategoriesSelector__title)'))
-            .or(page.getByRole('listbox').filter({ has: page.getByText(/^categor[ií]as sugeridas$/i) }));
+            .or(page.locator('[role="listbox"]:has(> .UploadCategoriesSelector__title)'));
         const details = page.locator(TITLE_INPUT).and(visible).first();
         const continueButton = page.getByRole('button', { name: /^Continuar$/i }).and(visible).last();
-        const optionsIn = (menu) => menu.locator(ENABLED_OPTION)
-            .and(page.locator(':not(walla-floating-area:is(.walla-floating-area__wrapper--hidden, .walla-floating-area__wrapper--closed) *)'));
-        let options = optionsIn(listbox);
-        const categoryReady = trigger.or(options.first()).first();
+        const openMenus = (menu) => menu.and(page.locator(':visible:not(walla-floating-area:is(.walla-floating-area__wrapper--hidden, .walla-floating-area__wrapper--closed) *)'));
+        let menu = openMenus(listbox);
+        const categoryReady = trigger.or(menu.first()).first();
         await categoryReady.or(details).first().waitFor({ timeout: 12000 })
             .catch(() => { throw new Error('No apareció el selector de categoría de Wallapop'); });
         if (!(await categoryReady.isVisible()) && await details.isVisible()) {
@@ -946,43 +946,68 @@ class BrowserService {
             const controlledId = await trigger.getAttribute('aria-controls');
             if (controlledId) {
                 const controlledMenu = page.locator('[id=' + JSON.stringify(controlledId) + ']');
-                options = optionsIn(listbox.or(controlledMenu.and(page.getByRole('listbox'))).or(controlledMenu.getByRole('listbox')));
+                menu = openMenus(listbox.or(controlledMenu.and(page.getByRole('listbox'))).or(controlledMenu.getByRole('listbox')));
             }
-            if (!(await options.first().isVisible()) && await trigger.getAttribute('aria-expanded') !== 'true') {
+            if (!(await menu.first().isVisible()) && await trigger.getAttribute('aria-expanded') !== 'true') {
                 await trigger.click({ timeout: 5000 });
             }
         }
-        else if (!(await options.first().isVisible()) && await details.isVisible()) {
+        else if (!(await menu.first().isVisible()) && await details.isVisible()) {
             return;
         }
+        // The listbox also contains "Todas las categorías". Only take items before the next heading.
+        const suggestions = menu.locator('.UploadCategoriesSelector__title')
+            .and(page.getByText('Categorías sugeridas', { exact: true }))
+            .locator('xpath=following-sibling::walla-dropdown-item[@role="option"]' +
+            '[preceding-sibling::*[contains(@class,"UploadCategoriesSelector__title")][1][normalize-space(.)="Categorías sugeridas"]]')
+            .and(page.locator(ENABLED_OPTION));
+        const unsectionedOptions = menu.filter({ hasNot: categoryHeading })
+            .and(page.locator(':not(' + categoryPopup + ', ' + categoryPopup + ' *)'))
+            .locator(ENABLED_OPTION);
+        const options = suggestions.or(unsectionedOptions);
         const menuSignature = () => options.evaluateAll(items => items.map(item => (item.getAttribute('aria-label') || item.textContent || '').trim()).join('\n'));
         for (let level = 0; level < 5; level++) {
-            const first = options.first();
-            await first.waitFor({ timeout: 6000 })
-                .catch(() => { throw new Error('No hay opciones disponibles en la categoría de Wallapop'); });
+            await options.first().waitFor({ timeout: 6000 })
+                .catch(() => { throw new Error('Wallapop no mostró categorías sugeridas disponibles'); });
+            const suggested = await suggestions.first().isVisible();
+            const candidates = suggested ? suggestions : unsectionedOptions;
+            const first = candidates.first();
             const previousMenu = await menuSignature();
-            const alreadySelected = await first.getAttribute('aria-selected') === 'true';
-            console.log('[Browser] Selecting first Wallapop category: %s', previousMenu.split('\n')[0]);
-            const row = first.locator('walla-list-item:visible, [role="listitem"]:visible').first();
-            await (await row.isVisible() ? row : first).click({ timeout: 5000 });
+            const label = await first.getAttribute('aria-label');
+            const option = label ? candidates.and(page.locator('[aria-label=' + JSON.stringify(label) + ']')).first() : first;
+            console.log('[Browser] Selecting first Wallapop category: %s', label || previousMenu.split('\n')[0]);
+            const row = option.locator('walla-list-item:visible, [role="listitem"]:visible').first();
+            let retryClick = true;
+            try {
+                await (await row.isVisible() ? row : option).click({ timeout: 2000 });
+            }
+            catch {
+                await option.dispatchEvent('click', {}, { timeout: 1500 });
+                retryClick = false;
+            }
             const closeAfter = Date.now() + 1200;
             const deadline = Date.now() + 5000;
             let nextLevel = false;
             while (Date.now() < deadline) {
                 const currentMenu = await menuSignature();
-                if (currentMenu && currentMenu !== previousMenu) {
+                if (!suggested && currentMenu && currentMenu !== previousMenu) {
                     nextLevel = true;
                     break;
                 }
-                if (currentMenu && Date.now() >= closeAfter && await details.isVisible() &&
-                    (alreadySelected || await first.getAttribute('aria-selected', { timeout: 300 }).catch(() => null) === 'true')) {
-                    await page.keyboard.press('Escape');
-                    if (await first.isVisible() && await trigger.isVisible())
-                        await trigger.click({ timeout: 1500 });
-                    await first.waitFor({ state: 'hidden', timeout: 1500 });
-                    return;
+                if (currentMenu && Date.now() >= closeAfter && await option.isVisible()) {
+                    if (await option.getAttribute('aria-selected') === 'true' && await details.isVisible()) {
+                        await page.keyboard.press('Escape');
+                        if (await menu.first().isVisible() && await trigger.isVisible())
+                            await trigger.click({ timeout: 1500 });
+                        await menu.first().waitFor({ state: 'hidden', timeout: 1500 });
+                        return;
+                    }
+                    if (retryClick && currentMenu === previousMenu) {
+                        await option.dispatchEvent('click', {}, { timeout: 1500 });
+                        retryClick = false;
+                    }
                 }
-                if (!currentMenu) {
+                if (!(await menu.first().isVisible())) {
                     if (await details.isVisible())
                         return;
                     if (await continueButton.isEnabled({ timeout: 200 }).catch(() => false)) {

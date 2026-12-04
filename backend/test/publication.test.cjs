@@ -715,6 +715,56 @@ test('Wallapop opens the category field by its visible label and clicks the firs
   assert.equal(await page.locator('body').getAttribute('data-other'), null);
 });
 
+test('Wallapop waits for the first suggestion in the open category listbox', { timeout: 15000 }, async t => {
+  const { chromium } = require('playwright');
+  const { browserService } = require('../dist/services/browser.service');
+  const browser = await chromium.launch({ channel: 'chrome' }).catch(() => chromium.launch());
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(`
+    <style>
+      walla-dropdown-item { display: block; }
+      walla-list-item { display: block; min-height: 24px; }
+    </style>
+    <input id="title" value="Accesorio para el baño">
+    <div class="walla-dropdown__floating-area sc-walla-dropdown" slot="floating-area-content" part="dropdown-content-wrapper">
+      <div role="listbox" aria-multiselectable="false">
+        <span class="UploadCategoriesSelector__title" slot="dropdown-content"> Categorías sugeridas </span>
+        <div class="UploadCategoriesSelector__separator" slot="dropdown-content"></div>
+        <span class="UploadCategoriesSelector__title" slot="dropdown-content"> Todas las categorías </span>
+        <walla-dropdown-item slot="dropdown-content" tabindex="0" role="option" aria-label="Motos" aria-selected="false" aria-disabled="false">
+          <div><walla-list-item role="listitem"></walla-list-item></div>
+        </walla-dropdown-item>
+      </div>
+    </div>
+    <script>
+      const menu = document.querySelector('[role="listbox"]');
+      menu.addEventListener('click', event => {
+        const option = event.target.closest('walla-dropdown-item');
+        if (!option) return;
+        document.body.dataset.category = option.getAttribute('aria-label');
+        menu.hidden = true;
+      });
+      setTimeout(() => {
+        const separator = menu.querySelector('.UploadCategoriesSelector__separator');
+        for (const label of ['Accesorios baño', 'Textiles de baño', 'Organizadores']) {
+          const option = document.createElement('walla-dropdown-item');
+          for (const [key, value] of Object.entries({
+            slot: 'dropdown-content', tabindex: '0', role: 'option',
+            'aria-label': label, 'aria-selected': 'false', 'aria-disabled': 'false',
+          })) option.setAttribute(key, value);
+          option.innerHTML = '<div class="sc-walla-dropdown-item"><walla-list-item role="listitem" tabindex="-1"><walla-icon></walla-icon></walla-list-item></div>';
+          option.querySelector('walla-list-item').addEventListener('click', event => event.stopPropagation());
+          separator.before(option);
+        }
+      }, 800);
+    </script>
+  `);
+
+  await browserService.selectFirstCategory(page);
+  assert.equal(await page.locator('body').getAttribute('data-category'), 'Accesorios baño');
+});
+
 test('Wallapop chooses the first suggested category, verifies required fields, and recognizes publication', { timeout: 30000 }, async t => {
   const { chromium } = require('playwright');
   const { browserService } = require('../dist/services/browser.service');
