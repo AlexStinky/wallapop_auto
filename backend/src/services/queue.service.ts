@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events';
-import { QueueItem, QueueState } from '../types';
+import { PublishResult, QueueItem, QueueState } from '../types';
 import prisma from '../db/prisma';
 import { browserService } from './browser.service';
 import { setPublicationState } from './publication-state';
@@ -149,7 +149,7 @@ class QueueService {
 
   private async publishWallapop(productId: string): Promise<boolean> {
     const product = await setPublicationState(productId, 'wallapop', 'publishing', { queueOrder: null });
-    let result;
+    let result: PublishResult | undefined;
     try {
       const settings = await prisma.settings.findFirst();
       await browserService.initialize(settings?.headless ?? true);
@@ -160,7 +160,7 @@ class QueueService {
     } catch (error) {
       result = { success: false, error: error instanceof Error ? error.message : String(error) };
     } finally {
-      await browserService.close().catch(() => undefined);
+      await browserService.close({ keepPageOpen: result?.failedAt === 'category' }).catch(() => undefined);
     }
     if (result.success) {
       await setPublicationState(productId, 'wallapop', 'published', {

@@ -153,7 +153,7 @@ class QueueService {
             result = { success: false, error: error instanceof Error ? error.message : String(error) };
         }
         finally {
-            await browser_service_1.browserService.close().catch(() => undefined);
+            await browser_service_1.browserService.close({ keepPageOpen: result?.failedAt === 'category' }).catch(() => undefined);
         }
         if (result.success) {
             await (0, publication_state_1.setPublicationState)(productId, 'wallapop', 'published', {

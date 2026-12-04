@@ -715,6 +715,47 @@ test('Wallapop opens the category field by its visible label and clicks the firs
   assert.equal(await page.locator('body').getAttribute('data-other'), null);
 });
 
+test('Wallapop selects the first option from a separate category popup', { timeout: 30000 }, async t => {
+  const { chromium } = require('playwright');
+  const { browserService } = require('../dist/services/browser.service');
+  const browser = await chromium.launch({ channel: 'chrome' }).catch(() => chromium.launch());
+  t.after(() => browser.close());
+
+  for (const hasNamedTrigger of [true, false]) {
+    const page = await browser.newPage();
+    await page.setContent(`
+      <style>walla-dropdown-item { display: block; min-height: 24px; }</style>
+      <walla-dropdown ${hasNamedTrigger ? 'aria-label="Categoría y subcategoría"' : ''}>
+        <div role="button" class="walla-dropdown__inner-input" id="category-trigger"
+          ${hasNamedTrigger ? 'aria-controls="category-popup"' : ''}>Elige una opción</div>
+      </walla-dropdown>
+      ${hasNamedTrigger ? '<walla-dropdown-item role="option" aria-label="Azul">Azul</walla-dropdown-item>' : ''}
+      <input id="title" hidden>
+      <div class="walla-dropdown__floating-area" id="category-popup" hidden>
+        <walla-dropdown-item role="option" aria-label="Accesorios baño">Accesorios baño</walla-dropdown-item>
+        <walla-dropdown-item role="option" aria-label="Textiles de baño">Textiles de baño</walla-dropdown-item>
+      </div>
+      <script>
+        const popup = document.querySelector('#category-popup');
+        document.querySelector('#category-trigger').onclick = () => {
+          setTimeout(() => { popup.hidden = false; }, 250);
+        };
+        document.addEventListener('click', event => {
+          const option = event.target.closest('[role="option"]');
+          if (!option) return;
+          document.body.dataset.category = option.getAttribute('aria-label');
+          popup.hidden = true;
+          document.querySelector('#title').hidden = false;
+        });
+      </script>
+    `);
+
+    await browserService.selectFirstCategory(page);
+    assert.equal(await page.locator('body').getAttribute('data-category'), 'Accesorios baño');
+    await page.close();
+  }
+});
+
 test('Wallapop waits for the first suggestion in the open category listbox', { timeout: 15000 }, async t => {
   const { chromium } = require('playwright');
   const { browserService } = require('../dist/services/browser.service');
@@ -807,6 +848,53 @@ test('Wallapop chooses the first category and subcategory when the list has no s
   await browserService.selectFirstCategory(page);
   assert.equal(await page.locator('body').getAttribute('data-category'), 'Hogar y jardín');
   assert.equal(await page.locator('body').getAttribute('data-subcategory'), 'Accesorios baño');
+});
+
+test('Wallapop keeps the visible tab open when category selection fails', { timeout: 15000 }, async t => {
+  const { chromium } = require('playwright');
+  const { browserService } = require('../dist/services/browser.service');
+  const { queueService } = require('../dist/services/queue.service');
+  const publicationState = require('../dist/services/publication-state');
+  const prismaModule = require('../dist/db/prisma');
+  const browser = await chromium.launch({ channel: 'chrome' }).catch(() => chromium.launch());
+  t.after(() => browser.close());
+
+  const updates = [];
+  t.mock.method(publicationState, 'setPublicationState', async (id, platform, state) => {
+    updates.push([platform, state]);
+    return { id };
+  });
+  let headless = false;
+  let page;
+  const originalDb = prismaModule.default;
+  prismaModule.default = { settings: { findFirst: async () => ({ headless }) } };
+  t.after(() => { prismaModule.default = originalDb; });
+  t.mock.method(browserService, 'initialize', async mode => {
+    await browserService.close();
+    browserService.isHeadless = mode;
+    page = await browser.newPage();
+    browserService.page = page;
+  });
+  t.mock.method(browserService, 'isLoggedIn', async () => true);
+  t.mock.method(browserService, 'publishProduct', async () => ({
+    success: false,
+    failedAt: 'category',
+    error: 'No apareció el selector de categoría de Wallapop',
+  }));
+  t.after(async () => {
+    await browserService.close();
+    browserService.isHeadless = true;
+  });
+
+  assert.equal(await queueService.publishWallapop('category-test'), false);
+  const visiblePage = page;
+  assert.equal(visiblePage.isClosed(), false);
+  assert.deepEqual(updates, [['wallapop', 'publishing'], ['wallapop', 'error']]);
+
+  headless = true;
+  assert.equal(await queueService.publishWallapop('headless-category-test'), false);
+  assert.equal(visiblePage.isClosed(), true);
+  assert.equal(page.isClosed(), true);
 });
 
 test('Wallapop chooses the first suggested category, verifies required fields, and recognizes publication', { timeout: 30000 }, async t => {

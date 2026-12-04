@@ -19,6 +19,7 @@ export interface PublishResult {
   vintedId?: string;
   url?: string;
   error?: string;
+  failedAt?: 'category';
 }
 
 export interface DualPublishResult {

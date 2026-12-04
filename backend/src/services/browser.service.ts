@@ -266,13 +266,17 @@ class BrowserService {
     }
   }
 
-  async close(): Promise<void> {
+  async close({ keepPageOpen = false }: { keepPageOpen?: boolean } = {}): Promise<void> {
     try {
       if (this.context) {
         await this.context.storageState({ path: COOKIES_PATH });
       }
     } catch (_) {
       // Saving state is best-effort
+    }
+    if (keepPageOpen && !this.isHeadless && this.page && !this.page.isClosed()) {
+      console.log('[Browser] Leaving the category form open for inspection');
+      return;
     }
     await this.page?.close().catch(() => null);
     await this.context?.close().catch(() => null);
@@ -993,46 +997,66 @@ class BrowserService {
   private async selectFirstCategory(page: Page): Promise<void> {
     const fieldName = /^categor[ií]a(?:\s+y\s+subcategor[ií]a)?\s*\*?$/i;
     const sectionTitle = page.getByText(/^selecciona una categor[ií]a para tu anuncio$/i);
+    const widgets = page.locator('walla-dropdown, tsl-dropdown, walla-select');
     const dropdown = page.locator(
       'walla-dropdown:is([data-testid*="categor" i], [aria-label*="categor" i], [label*="categor" i]), ' +
       'walla-dropdown:has(.UploadCategoriesSelector__title, input[name="category"], input#category, [aria-haspopup="listbox"][aria-label*="categor" i])'
-    ).or(page.locator('walla-dropdown, tsl-dropdown, walla-select').filter({ has: page.getByText(fieldName) }));
+    ).or(widgets.filter({ has: page.getByText(fieldName) }));
     const visible = page.locator(':visible');
-    const trigger = dropdown.locator(DROPDOWN_TRIGGER + ', button')
+    const namedTrigger = dropdown.locator(DROPDOWN_TRIGGER + ', button')
       .or(page.getByRole('button', { name: fieldName }))
       .or(page.getByRole('combobox', { name: fieldName }))
       .and(visible).first();
-    const listbox = dropdown.getByRole('listbox')
+    const categoryWidget = dropdown.and(visible).first();
+    const otherTriggers = widgets.locator(DROPDOWN_TRIGGER + ', button').and(visible);
+    const categoryContent = dropdown.locator('[role="listbox"], .walla-dropdown__floating-area, [slot="floating-area-content"]')
       .or(page.locator('[role="listbox"]:has(> .UploadCategoriesSelector__title)'));
     const details = page.locator(TITLE_INPUT)
       .or(page.locator('textarea#description, textarea[name="description"]')).and(visible).first();
     const continueButton = page.getByRole('button', { name: /^Continuar$/i }).and(visible).last();
-    const openMenus = (menu: Locator) => menu.and(page.locator(
+    const openContent = page.locator(
       ':visible:not(walla-floating-area:is(.walla-floating-area__wrapper--hidden, .walla-floating-area__wrapper--closed) *)'
-    ));
-    let menu = openMenus(listbox);
+    );
+    let menu = categoryContent.and(openContent);
+    let trigger = namedTrigger;
 
-    const categoryReady = trigger.or(menu.first()).first();
-    await categoryReady.or(details).first().waitFor({ timeout: 12000 })
+    const categoryReady = namedTrigger.or(categoryWidget).or(menu.first()).first();
+    await categoryReady.or(details).or(otherTriggers.first()).first().waitFor({ timeout: 12000 })
       .catch(() => { throw new Error('No apareció el selector de categoría de Wallapop'); });
 
-    if (!(await categoryReady.isVisible()) && await details.isVisible()) {
+    if (!(await categoryReady.isVisible())) {
       const hasCategorySection = await sectionTitle.and(visible).first().isVisible();
-      await categoryReady.waitFor({ timeout: hasCategorySection ? 6000 : 1500 }).catch(() => undefined);
+      await categoryReady.waitFor({ timeout: hasCategorySection ? 6000 : 2500 }).catch(() => undefined);
       if (!(await categoryReady.isVisible())) {
-        if (hasCategorySection) throw new Error('No apareció el campo «Categoría y subcategoría» de Wallapop');
-        return;
+        if (!(await details.isVisible()) && await otherTriggers.count() === 1) {
+          trigger = otherTriggers.first();
+        } else if (!hasCategorySection && await details.isVisible()) {
+          return;
+        } else {
+          throw new Error('No apareció el campo «Categoría y subcategoría» de Wallapop');
+        }
       }
     }
 
+    if (!(await trigger.isVisible()) && await categoryWidget.isVisible()) trigger = categoryWidget;
+
+    const visibleOptions = page.locator(ENABLED_OPTION).and(openContent);
+    let allowSeparateMenu = false;
     if (await trigger.isVisible()) {
       const controlledId = await trigger.getAttribute('aria-controls');
       if (controlledId) {
         const controlledMenu = page.locator('[id=' + JSON.stringify(controlledId) + ']');
-        menu = openMenus(listbox.or(controlledMenu.and(page.getByRole('listbox'))).or(controlledMenu.getByRole('listbox')));
+        menu = categoryContent.or(controlledMenu).and(openContent);
       }
-      if (!(await menu.first().isVisible()) && await trigger.getAttribute('aria-expanded') !== 'true') {
+      const expanded = await trigger.getAttribute('aria-expanded');
+      const visibleBefore = await visibleOptions.count();
+      if (expanded === 'false' || (expanded !== 'true' && !(await menu.first().isVisible()))) {
+        console.log('[Browser] Opening Wallapop category selector');
         await trigger.click({ timeout: 5000 });
+        // Some versions render the options outside the dropdown as soon as it opens.
+        allowSeparateMenu = visibleBefore === 0;
+      } else if (expanded === 'true' && !(await menu.first().isVisible())) {
+        allowSeparateMenu = true;
       }
     } else if (!(await menu.first().isVisible()) && await details.isVisible()) {
       return;
@@ -1044,7 +1068,8 @@ class BrowserService {
       .locator('xpath=following-sibling::walla-dropdown-item[@role="option"]' +
         '[preceding-sibling::*[contains(@class,"UploadCategoriesSelector__title")][1][normalize-space(.)="Categorías sugeridas"]]')
       .and(page.locator(ENABLED_OPTION));
-    const options = menu.locator(ENABLED_OPTION);
+    const scopedOptions = menu.locator(ENABLED_OPTION).and(openContent);
+    const options = allowSeparateMenu ? scopedOptions.or(visibleOptions) : scopedOptions;
     const menuSignature = () => options.evaluateAll(items =>
       items.map(item => (item.getAttribute('aria-label') || item.textContent || '').trim()).join('\n')
     );
@@ -1057,7 +1082,7 @@ class BrowserService {
 
     for (let level = 0; level < 5; level++) {
       try {
-        await options.first().waitFor({ timeout: 6000 });
+        await options.first().waitFor({ timeout: 12000 });
       } catch {
         const assigned = await trigger.locator('input').evaluateAll(inputs =>
           inputs.some(input => Boolean((input as HTMLInputElement).value.trim()))
@@ -1066,14 +1091,16 @@ class BrowserService {
           await closeMenu();
           return;
         }
-        throw new Error('Wallapop no mostró opciones en el selector de categoría');
+        throw new Error('Wallapop no mostró opciones al abrir el selector de categoría');
       }
 
       // Wallapop may populate suggestions after rendering the full category list.
       if (level === 0 && await headings.first().isVisible()) {
         await suggestions.first().waitFor({ timeout: 2500 }).catch(() => undefined);
       }
-      const first = await suggestions.first().isVisible() ? suggestions.first() : options.first();
+      let first = options.first();
+      if (await suggestions.first().isVisible()) first = suggestions.first();
+      else if (await scopedOptions.first().isVisible()) first = scopedOptions.first();
       const previousMenu = await menuSignature();
       const label = await first.getAttribute('aria-label');
       const option = label ? options.and(page.locator('[aria-label=' + JSON.stringify(label) + ']')).first() : first;
@@ -1106,7 +1133,7 @@ class BrowserService {
             retryClick = false;
           }
         }
-        if (!(await menu.first().isVisible())) {
+        if (!currentMenu && !(await options.first().isVisible())) {
           if (await details.isVisible()) return;
           if (await continueButton.isEnabled({ timeout: 200 }).catch(() => false)) {
             await continueButton.click({ timeout: 5000 });
@@ -1846,7 +1873,14 @@ class BrowserService {
       await this.acceptCookies(page);
       await this.dismissPopups(page);
 
-      await this.selectFirstCategory(page);
+      try {
+        await this.selectFirstCategory(page);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        console.error('[Browser] Wallapop category selection failed: %s', message);
+        await this.screenshot('publish-category-' + product.id);
+        return { success: false, error: message, failedAt: 'category' };
+      }
       await this.acceptCookies(page);
       await this.dismissPopups(page);
       await this.setupErrorObserver(page);
