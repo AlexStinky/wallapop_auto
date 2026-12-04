@@ -664,6 +664,57 @@ test('Wallapop selects Estado* and fills all required walla-dropdown and input f
   assert.equal(await page.locator('#brand').inputValue(), 'otro');
 });
 
+test('Wallapop opens the category field by its visible label and clicks the first option', { timeout: 15000 }, async t => {
+  const { chromium } = require('playwright');
+  const { browserService } = require('../dist/services/browser.service');
+  const browser = await chromium.launch({ channel: 'chrome' }).catch(() => chromium.launch());
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(`
+    <style>
+      walla-dropdown-item { display: contents; }
+      walla-list-item { display: block; padding: 8px; }
+    </style>
+    <button onclick="document.body.dataset.other = 'navigation'">Todas las categorías</button>
+    <walla-dropdown><div role="button" onclick="document.body.dataset.other = 'color'">Color</div></walla-dropdown>
+    <section>
+      <h2>Selecciona una categoría para tu anuncio</h2>
+      <div id="category-field" hidden>
+        <walla-dropdown>
+          <div role="button" class="walla-dropdown__inner-input" aria-haspopup="listbox" aria-controls="categories" aria-expanded="false" id="category-trigger">
+            <walla-text-input><label>Categoría y subcategoría</label><input readonly value="Organizadores"></walla-text-input>
+          </div>
+        </walla-dropdown>
+      </div>
+    </section>
+    <input id="title" value="Accesorio para el baño">
+    <div id="categories" role="listbox" hidden>
+      <walla-dropdown-item role="option" aria-label="Accesorios baño"><walla-list-item>Accesorios baño</walla-list-item></walla-dropdown-item>
+      <walla-dropdown-item role="option" aria-label="Organizadores" aria-selected="true"><walla-list-item>Organizadores</walla-list-item></walla-dropdown-item>
+    </div>
+    <script>
+      const trigger = document.querySelector('#category-trigger');
+      const menu = document.querySelector('#categories');
+      setTimeout(() => { document.querySelector('#category-field').hidden = false; }, 200);
+      trigger.onclick = () => {
+        trigger.setAttribute('aria-expanded', 'true');
+        setTimeout(() => { menu.hidden = false; }, 200);
+      };
+      for (const option of menu.querySelectorAll('walla-dropdown-item')) {
+        option.onclick = () => {
+          document.body.dataset.category = option.getAttribute('aria-label');
+          menu.hidden = true;
+          trigger.setAttribute('aria-expanded', 'false');
+        };
+      }
+    </script>
+  `);
+
+  await browserService.selectFirstCategory(page);
+  assert.equal(await page.locator('body').getAttribute('data-category'), 'Accesorios baño');
+  assert.equal(await page.locator('body').getAttribute('data-other'), null);
+});
+
 test('Wallapop chooses the first suggested category, verifies required fields, and recognizes publication', { timeout: 30000 }, async t => {
   const { chromium } = require('playwright');
   const { browserService } = require('../dist/services/browser.service');
@@ -684,6 +735,12 @@ test('Wallapop chooses the first suggested category, verifies required fields, a
         const pathname = new URL(route.request().url()).pathname;
         if (pathname === '/catalog/suggestions') return route.fulfill({ status: 503 });
         if (pathname === '/api/v3/items') return route.fulfill({ status: 201, json: { id: '987654321' } });
+        if (pathname === '/app/catalog') {
+          return route.fulfill({
+            contentType: 'text/html; charset=utf-8',
+            body: '<main><h1>Tus productos</h1><div role="dialog"><h2>¡Yuhu! Producto subido</h2></div></main>',
+          });
+        }
         return route.fulfill({ contentType: 'text/html; charset=utf-8', body: `
           <style>walla-dropdown-item { display: block; min-height: 24px; }</style>
           <button id="start">Algo que ya no necesito</button>
@@ -749,6 +806,10 @@ test('Wallapop chooses the first suggested category, verifies required fields, a
                 void fetch('/api/v3/items', { method: 'POST' });
                 return;
               }
+              if (${JSON.stringify(confirmation)} === 'catalog') {
+                location.assign('/app/catalog');
+                return;
+              }
               el('feedback').textContent = 'Tu anuncio ha sido publicado';
               el('feedback').hidden = false;
               el('feedback').insertAdjacentHTML('afterend', '<a href="/item/mesa-de-madera-987654321">Ver anuncio</a>');
@@ -777,6 +838,10 @@ test('Wallapop chooses the first suggested category, verifies required fields, a
   const confirmedByResponse = await publish({ confirmation: 'response' });
   assert.deepEqual(confirmedByResponse.result, { success: true, wallapopId: '987654321' });
   assert.deepEqual(confirmedByResponse.storage, { category: 'Accesorios baño', submissions: '2', price: '45' });
+
+  const confirmedInCatalog = await publish({ confirmation: 'catalog' });
+  assert.deepEqual(confirmedInCatalog.result, { success: true });
+  assert.deepEqual(confirmedInCatalog.storage, { category: 'Accesorios baño', submissions: '2', price: '45' });
 
   const blocked = await publish({ missingModel: true });
   assert.equal(blocked.result.success, false);
