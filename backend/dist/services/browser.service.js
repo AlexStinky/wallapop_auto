@@ -915,8 +915,6 @@ class BrowserService {
     async selectFirstCategory(page) {
         const fieldName = /^categor[ií]a(?:\s+y\s+subcategor[ií]a)?\s*\*?$/i;
         const sectionTitle = page.getByText(/^selecciona una categor[ií]a para tu anuncio$/i);
-        const categoryHeading = page.locator('.UploadCategoriesSelector__title');
-        const categoryPopup = '.walla-dropdown__floating-area[part="dropdown-content-wrapper"]';
         const dropdown = page.locator('walla-dropdown:is([data-testid*="categor" i], [aria-label*="categor" i], [label*="categor" i]), ' +
             'walla-dropdown:has(.UploadCategoriesSelector__title, input[name="category"], input#category, [aria-haspopup="listbox"][aria-label*="categor" i])').or(page.locator('walla-dropdown, tsl-dropdown, walla-select').filter({ has: page.getByText(fieldName) }));
         const visible = page.locator(':visible');
@@ -926,7 +924,8 @@ class BrowserService {
             .and(visible).first();
         const listbox = dropdown.getByRole('listbox')
             .or(page.locator('[role="listbox"]:has(> .UploadCategoriesSelector__title)'));
-        const details = page.locator(TITLE_INPUT).and(visible).first();
+        const details = page.locator(TITLE_INPUT)
+            .or(page.locator('textarea#description, textarea[name="description"]')).and(visible).first();
         const continueButton = page.getByRole('button', { name: /^Continuar$/i }).and(visible).last();
         const openMenus = (menu) => menu.and(page.locator(':visible:not(walla-floating-area:is(.walla-floating-area__wrapper--hidden, .walla-floating-area__wrapper--closed) *)'));
         let menu = openMenus(listbox);
@@ -955,26 +954,42 @@ class BrowserService {
         else if (!(await menu.first().isVisible()) && await details.isVisible()) {
             return;
         }
-        // The listbox also contains "Todas las categorías". Only take items before the next heading.
-        const suggestions = menu.locator('.UploadCategoriesSelector__title')
+        const headings = menu.locator('.UploadCategoriesSelector__title');
+        const suggestions = headings
             .and(page.getByText('Categorías sugeridas', { exact: true }))
             .locator('xpath=following-sibling::walla-dropdown-item[@role="option"]' +
             '[preceding-sibling::*[contains(@class,"UploadCategoriesSelector__title")][1][normalize-space(.)="Categorías sugeridas"]]')
             .and(page.locator(ENABLED_OPTION));
-        const unsectionedOptions = menu.filter({ hasNot: categoryHeading })
-            .and(page.locator(':not(' + categoryPopup + ', ' + categoryPopup + ' *)'))
-            .locator(ENABLED_OPTION);
-        const options = suggestions.or(unsectionedOptions);
+        const options = menu.locator(ENABLED_OPTION);
         const menuSignature = () => options.evaluateAll(items => items.map(item => (item.getAttribute('aria-label') || item.textContent || '').trim()).join('\n'));
+        const closeMenu = async () => {
+            if (!(await menu.first().isVisible()))
+                return;
+            await page.keyboard.press('Escape');
+            if (await menu.first().isVisible() && await trigger.isVisible())
+                await trigger.click({ timeout: 1500 });
+            await menu.first().waitFor({ state: 'hidden', timeout: 1500 });
+        };
         for (let level = 0; level < 5; level++) {
-            await options.first().waitFor({ timeout: 6000 })
-                .catch(() => { throw new Error('Wallapop no mostró categorías sugeridas disponibles'); });
-            const suggested = await suggestions.first().isVisible();
-            const candidates = suggested ? suggestions : unsectionedOptions;
-            const first = candidates.first();
+            try {
+                await options.first().waitFor({ timeout: 6000 });
+            }
+            catch {
+                const assigned = await trigger.locator('input').evaluateAll(inputs => inputs.some(input => Boolean(input.value.trim())));
+                if (level === 0 && assigned && await details.isVisible()) {
+                    await closeMenu();
+                    return;
+                }
+                throw new Error('Wallapop no mostró opciones en el selector de categoría');
+            }
+            // Wallapop may populate suggestions after rendering the full category list.
+            if (level === 0 && await headings.first().isVisible()) {
+                await suggestions.first().waitFor({ timeout: 2500 }).catch(() => undefined);
+            }
+            const first = await suggestions.first().isVisible() ? suggestions.first() : options.first();
             const previousMenu = await menuSignature();
             const label = await first.getAttribute('aria-label');
-            const option = label ? candidates.and(page.locator('[aria-label=' + JSON.stringify(label) + ']')).first() : first;
+            const option = label ? options.and(page.locator('[aria-label=' + JSON.stringify(label) + ']')).first() : first;
             console.log('[Browser] Selecting first Wallapop category: %s', label || previousMenu.split('\n')[0]);
             const row = option.locator('walla-list-item:visible, [role="listitem"]:visible').first();
             let retryClick = true;
@@ -990,16 +1005,13 @@ class BrowserService {
             let nextLevel = false;
             while (Date.now() < deadline) {
                 const currentMenu = await menuSignature();
-                if (!suggested && currentMenu && currentMenu !== previousMenu) {
+                if (currentMenu && currentMenu !== previousMenu && !(await option.isVisible())) {
                     nextLevel = true;
                     break;
                 }
                 if (currentMenu && Date.now() >= closeAfter && await option.isVisible()) {
                     if (await option.getAttribute('aria-selected') === 'true' && await details.isVisible()) {
-                        await page.keyboard.press('Escape');
-                        if (await menu.first().isVisible() && await trigger.isVisible())
-                            await trigger.click({ timeout: 1500 });
-                        await menu.first().waitFor({ state: 'hidden', timeout: 1500 });
+                        await closeMenu();
                         return;
                     }
                     if (retryClick && currentMenu === previousMenu) {

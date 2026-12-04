@@ -765,6 +765,50 @@ test('Wallapop waits for the first suggestion in the open category listbox', { t
   assert.equal(await page.locator('body').getAttribute('data-category'), 'Accesorios baño');
 });
 
+test('Wallapop chooses the first category and subcategory when the list has no suggestions', { timeout: 15000 }, async t => {
+  const { chromium } = require('playwright');
+  const { browserService } = require('../dist/services/browser.service');
+  const browser = await chromium.launch({ channel: 'chrome' }).catch(() => chromium.launch());
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(`
+    <style>walla-dropdown-item { display: block; min-height: 24px; }</style>
+    <walla-dropdown aria-label="Categoría y subcategoría">
+      <div role="button" aria-expanded="true" aria-controls="category-menu">Categoría y subcategoría</div>
+      <div id="category-menu" class="walla-dropdown__floating-area" part="dropdown-content-wrapper">
+        <div role="listbox" aria-multiselectable="false">
+          <span class="UploadCategoriesSelector__title">Todas las categorías</span>
+          <walla-dropdown-item role="option" aria-label="Hogar y jardín">Hogar y jardín</walla-dropdown-item>
+          <walla-dropdown-item role="option" aria-label="Electrodomésticos">Electrodomésticos</walla-dropdown-item>
+        </div>
+      </div>
+    </walla-dropdown>
+    <input id="title" hidden>
+    <script>
+      const menu = document.querySelector('[role="listbox"]');
+      menu.addEventListener('click', event => {
+        const option = event.target.closest('walla-dropdown-item');
+        if (!option) return;
+        const label = option.getAttribute('aria-label');
+        if (!document.body.dataset.category) {
+          document.body.dataset.category = label;
+          menu.innerHTML =
+            '<walla-dropdown-item role="option" aria-label="Accesorios baño">Accesorios baño</walla-dropdown-item>' +
+            '<walla-dropdown-item role="option" aria-label="Textiles de baño">Textiles de baño</walla-dropdown-item>';
+          return;
+        }
+        document.body.dataset.subcategory = label;
+        menu.hidden = true;
+        document.querySelector('#title').hidden = false;
+      });
+    </script>
+  `);
+
+  await browserService.selectFirstCategory(page);
+  assert.equal(await page.locator('body').getAttribute('data-category'), 'Hogar y jardín');
+  assert.equal(await page.locator('body').getAttribute('data-subcategory'), 'Accesorios baño');
+});
+
 test('Wallapop chooses the first suggested category, verifies required fields, and recognizes publication', { timeout: 30000 }, async t => {
   const { chromium } = require('playwright');
   const { browserService } = require('../dist/services/browser.service');
